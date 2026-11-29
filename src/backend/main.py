@@ -19,12 +19,15 @@ from src.backend.api import (
     explore_router,
     library_router,
     notifications_router,
+    sources_router,
     torrents_router,
     watches_router,
 )
 from src.backend.core.database import engine, init_db, init_eztv_db
 from src.backend.services.federated_catalog import FederatedCatalogService
+from src.backend.services.hydration_orchestrator import hydration_orchestrator
 from src.backend.services.scheduler import scheduler
+from src.backend.sidecar import sidecar_manager
 
 STATIC_DIR = Path(__file__).parent / "static"
 DIST_DIR = STATIC_DIR / "dist"
@@ -32,22 +35,25 @@ DIST_DIR = STATIC_DIR / "dist"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Application lifespan managing database initialization, auto-sync and teardown."""
+    """Application lifespan managing DB initialization, sidecar :8009, auto-sync and teardown."""
     init_db()
     init_eztv_db()
     with Session(engine) as session:
         FederatedCatalogService().ensure_federated_catalog_seeded(session)
+    await sidecar_manager.start()
     scheduler.start()
     try:
         yield
     finally:
+        await hydration_orchestrator.stop(timeout=3.0)
         await scheduler.stop(timeout=3.0)
+        await sidecar_manager.stop(timeout=3.0)
 
 
 app = FastAPI(
     title="TV Pirata 🏴‍☠️",
     description="Audiovisual Discovery Platform & Personal Media Ecosystem",
-    version="0.7.0",
+    version="0.8.0",
     lifespan=lifespan,
 )
 
@@ -73,6 +79,7 @@ if (DIST_DIR / "assets").exists():
 app.include_router(explore_router, prefix="/api")
 app.include_router(discovery_router, prefix="/api")
 app.include_router(catalog_router, prefix="/api")
+app.include_router(sources_router, prefix="/api")
 app.include_router(library_router, prefix="/api")
 app.include_router(watches_router, prefix="/api")
 app.include_router(notifications_router, prefix="/api")
@@ -105,7 +112,7 @@ def root(request: Request):
     return {
         "app": "TV Pirata 🏴‍☠️",
         "tagline": "Audiovisual Discovery Platform & Personal Media Ecosystem",
-        "version": "0.6.0",
+        "version": "0.8.0",
         "docs": "/docs",
     }
 

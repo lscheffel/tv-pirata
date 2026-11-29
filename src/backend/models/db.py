@@ -40,12 +40,12 @@ class CollectionRecord(SQLModel, table=True):
 
 
 class ShowRecord(SQLModel, table=True):
-    """Primary relational representation of a show in the user's personal library."""
+    """Primary relational representation of a work in the user's personal ecosystem (ADR-022)."""
 
     id: Optional[int] = Field(default=None, primary_key=True)
-    tmdb_id: int = Field(unique=True, index=True)
+    tmdb_id: Optional[int] = Field(default=None, index=True)
     tvmaze_id: Optional[int] = Field(default=None, index=True)
-    imdb_id: Optional[str] = Field(default=None, index=True)
+    imdb_id: Optional[str] = Field(default=None, unique=True, index=True)
     title: str = Field(index=True)
     original_title: Optional[str] = None
     overview: str = ""
@@ -56,6 +56,8 @@ class ShowRecord(SQLModel, table=True):
     first_air_date: Optional[str] = None
     status: Optional[str] = None
     user_status: str = Field(default="plan_to_watch", index=True)
+    is_favorite: bool = Field(default=False, index=True)
+    in_library: bool = Field(default=True, index=True)
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
 

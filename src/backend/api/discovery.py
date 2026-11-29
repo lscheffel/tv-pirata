@@ -15,7 +15,9 @@ from src.backend.providers.tmdb import TMDBProvider
 from src.backend.providers.tvmaze import TVMazeProvider
 from src.backend.repositories.catalog import CatalogRepository
 from src.backend.repositories.discovery_engine import DiscoveryEngineRepository
+from src.backend.repositories.library import LibraryRepository
 from src.backend.services.entity_resolution import EntityResolutionService
+from src.backend.services.sources_registry import SourcesRegistryService
 
 router = APIRouter(prefix="/discovery", tags=["Discovery"])
 
@@ -54,28 +56,38 @@ def _catalog_item_to_unified(
         network=network,
         streaming_providers=providers,
         eztv_available=True,
+        has_media=True,
+        media_sources=["eztv"],
+        sources_count=1,
         source_provider="eztv-catalog",
         seasons=[],
     )
 
 
-def _mark_eztv_availability(
-    shows: list[UnifiedShow], eztv_session: Session
-) -> list[UnifiedShow]:
-    """Annotate online discovery shows with EZTV availability from eztv_metadata.db."""
+def _mark_eztv_availability(shows: list[UnifiedShow], eztv_session: Session) -> list[UnifiedShow]:
+    """Annotate online discovery shows with multi-source media availability from sources.db."""
     if not shows:
         return shows
     by_imdb, by_slug = DiscoveryEngineRepository.build_eztv_lookup_index(eztv_session)
-    if not by_imdb and not by_slug:
+    media_by_imdb = SourcesRegistryService.get_media_index_by_imdb(eztv_session)
+    if not by_imdb and not by_slug and not media_by_imdb:
         return shows
     for show in shows:
         norm_imdb = EntityResolutionService.normalize_imdb_id(show.imdb_id)
+        sources = set(media_by_imdb.get(norm_imdb, [])) if norm_imdb else set()
         if norm_imdb and norm_imdb in by_imdb:
+            sources.add("eztv")
             show.eztv_available = True
-            continue
-        slug = DiscoveryEngineRepository._slugify(show.title)
-        if slug and slug in by_slug:
-            show.eztv_available = True
+        else:
+            slug = DiscoveryEngineRepository._slugify(show.title)
+            if slug and slug in by_slug:
+                sources.add("eztv")
+                show.eztv_available = True
+        if sources:
+            sorted_sources = sorted(sources)
+            show.has_media = True
+            show.media_sources = sorted_sources
+            show.sources_count = len(sorted_sources)
     return shows
 
 
@@ -166,6 +178,7 @@ async def get_show_details(
     eztv_session: Session = Depends(get_eztv_session),
 ) -> UnifiedShow:
     """Fetch complete show metadata with seasons and episodes from mainstream.db or providers."""
+    lib_repo = LibraryRepository(session)
     if provider == "imdb" or DiscoveryEngineRepository._has_imdb_catalog(session):
         mainstream_show = DiscoveryEngineRepository.get_unified_show_from_mainstream(
             session=session,
@@ -174,7 +187,7 @@ async def get_show_details(
             imdb_id=imdb_id,
         )
         if mainstream_show is not None:
-            return mainstream_show
+            return lib_repo.attach_library_watch_state(mainstream_show)
 
     service = get_discovery_service()
 
@@ -187,22 +200,30 @@ async def get_show_details(
         try:
             enriched = await service.get_show_details(imdb_id=effective_imdb)
             if enriched:
-                return enriched
+                return lib_repo.attach_library_watch_state(enriched)
         except Exception:
             pass
 
         if detail:
-            return _catalog_item_to_unified(detail["show"], override_id=show_id)
+            return lib_repo.attach_library_watch_state(
+                _catalog_item_to_unified(detail["show"], override_id=show_id)
+            )
 
     try:
         if provider == "tvmaze":
-            return await service.get_show_details(tvmaze_id=show_id)
-        return await service.get_show_details(tmdb_id=show_id, tvmaze_id=tvmaze_id)
+            return lib_repo.attach_library_watch_state(
+                await service.get_show_details(tvmaze_id=show_id)
+            )
+        return lib_repo.attach_library_watch_state(
+            await service.get_show_details(tmdb_id=show_id, tvmaze_id=tvmaze_id)
+        )
     except Exception as exc:
         candidate_imdb = CatalogRepository.normalize_imdb_id(str(show_id))
         detail = CatalogRepository.get_show_detail(eztv_session, session, candidate_imdb)
         if detail:
-            return _catalog_item_to_unified(detail["show"], override_id=show_id)
+            return lib_repo.attach_library_watch_state(
+                _catalog_item_to_unified(detail["show"], override_id=show_id)
+            )
         raise HTTPException(
             status_code=502,
             detail=f"Failed to retrieve show details for ID {show_id}: {exc}",

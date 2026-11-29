@@ -7,6 +7,101 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.8.0] - 2026-11-29
+
+> Consolidação da suíte `ADR-012` a `ADR-022` e empacotamento Docker de produção (`:8005`).
+
+### Adicionado e Alterado (`ADR-018`..`ADR-022` & Docker)
+- **Modal Estendido Soberano (`10B-Adaptativo`), Estado Pessoal Canônico por IMDb ID, Menu Rápido Universal & Deep Refresh Paralelo com Scraper Direto do IMDb (`ADR-022`, `DEC-001`..`DEC-009`):**
+  - **Modal Estendido Único (`ExtendedTitleModal.tsx`):** Extinção dos 3 modais fragmentados (`ShowDetailModal.tsx`, dossiê inline de `CatalogView.tsx` e legado) em favor de um único modal adaptativo global para filmes e séries com Visão Geral imediata em 2 colunas (capa `2:3` + backdrop, título original, `Mês/Ano` de `release_date`, duração, classificação, país/idioma, status, `★ Nota + Votos` clicável ao IMDb + notas secundárias, controles independentes `♥ Favoritar` / `+ Biblioteca` / `Status`, sinopse bilíngue `PT | EN` com PT-BR por padrão, trailer condicional YouTube inline vs IMDb externo, separação entre *Streams Oficiais* e *Fontes P2P/SMB*, categorias clicáveis, diretor/criadores e top 6 atores expansíveis), abas inferiores condicionais (`Episódios (N)` apenas em séries + paginação `>300` eps via `GET /api/explore/works/{id}/seasons/{s}` + busca local `>25` eps; `Similares & Proveniência` com pilha `← Voltar` até 5 níveis) e `TorrentModal` empilhado (`z-[60]`, `initialSeason`, `ESC` isolado).
+  - **Migração Safe-Rebuild SQLite & Estado Ortogonal por `imdb_id` (`database.py`, `library.py`, `watches.py`):** Reconstrução transacional *Create-Copy-Drop-Rename* de `showrecord` (`tmdb_id NULL`, `uq_showrecord_imdb_id`, `is_favorite`, `in_library`, normalização `dropped -> abandoned` / `on_hold -> paused`, `PRAGMA foreign_key_check`), evolução aditiva de `episodes_catalog` (`air_date`, `overview`, `idx_episodes_show_se`) e endpoints batch atômicos (`POST /api/library/works/{imdb_id}/state`, `GET /api/library/states`, `POST /api/watches/works/{imdb_id}/episodes/{s}/{e}/toggle`, `POST /api/watches/works/{imdb_id}/seasons/{s}/watch-all`).
+  - **Deep Refresh Trifásico & Scraper Direto do IMDb (`imdb_deep_scraper.py`, `explore.py`):** `POST /api/explore/works/{id}/deep-refresh?force=false|true` com singleflight lock por `imdb_id`, combinando TMDB rico + Scraper IMDb em 3 camadas (`__NEXT_DATA__` $\rightarrow$ `ld+json` $\rightarrow$ `/pt/` $\parallel$ `v3.sg.media-imdb.com/suggestion` + fallback Wikidata SPARQL sob AWS WAF `HTTP 202`) + hidratação paralela de episódios (TVMaze 1-shot ou até 4 temporadas) + P2P JIT sob semântica estrita `Replace-on-Success`, além de busca JIT explícita `POST /api/explore/works/{id}/fetch-ptbr`.
+  - **Reatividade In-Place & Menu `⋮` Universal (`TitlePatchContext.tsx`, `TitleQuickActionsMenu.tsx`):** Store reativo por `imdb_id` com merge seletivo não-regressivo, trava in-flight compartilhada, Toast Diff e menu rápido universal integrado em `ShowCard`, `HeroBanner`, Roleta, `LibraryView` (com abas ortogonais `Minha Lista`, `♥ Favoritos`, `Assistindo`, `Assistidos`, `Pausados / Abandonados`, `Todos`), `CollectionsView` e cabeçalho do `ExtendedTitleModal`.
+  - **Testes:** Suíte expandida para **95 testes aprovados**.
+- **Motor IMDb 2-Estágios, EZTV Watermark, Vitrine Orgânica (Hero Vivo + Roleta + 10 Listas Inteligentes em Loop de 100) & Separação `Descobrir` vs. `Catálogo` (`ADR-021`):** `DiscoveryFeedService` com variância configurável e deduplicação integral, `DiscoverView.tsx`, `CatalogView.tsx`, `DiscoveryFeedPanel.tsx` e filtros globais de Mood/Controle Parental.
+- **Hidratação Finita (`Novidades` vs. `Varredura Profunda`), Integridade YIFY/YTS & Telemetria Mainstream (`ADR-018`..`ADR-020`):** Modo Simples vs. Avançado em `HydrationConsoleCard.tsx`, corte configurável de votos, `IMDbCanonicalSyncService`, validação estrita de `info_hash` + auto-cura `yts:presence:*` e empacotamento multi-stage Docker (`Dockerfile` + `docker-compose.yml` em `:8005`).
+
+---
+
+## [Não Lançado] — ADR-017 (2026-11-20)
+
+### Adicionado e Alterado
+- **Paralelismo Bifurcado (Fan-out HTTP $\rightarrow$ Fan-in SQLite) & Correção 422 do Sidecar (`ADR-017`, `DEC-001`..`DEC-005`):**
+  - **Correção `422` & Exaustão de Feeds:** `torrent_api_sidecar.py` passou a aceitar `page >= 1` retornando `data: []` além da pág. 20; `TorrentApiPySourceAdapter` trata HTTP `422` como exaustão limpa e `HydrationOrchestratorService` / `SourcesRegistryService` migram feeds repetidos (`0` novos em `page > 1`) automaticamente para `sweep_canonical_catalog_presence`.
+  - **`DomainSemaphoreRegistry` & Keep-Alive (`src/backend/core/domain_concurrency.py`):** Semáforos por domínio isolados por event loop (`WeakKeyDictionary`: `tmdb=8`, `yify/tgx/glodls/sidecar/wikipedia=4`, `nyaasi/bitsearch/imdb/tvmaze/jikan/wikidata=2`) + pool `httpx.AsyncClient` compartilhado.
+  - **Arquitetura 3-Fases (`Prepare DB -> Fan-out HTTP -> Fan-in DB`):** Paralelização concorrente de `YIFYSourceAdapter`, `TorrentApiPySourceAdapter`, `sweep_canonical_catalog_presence`, `CascadingMetadataEnricher` e das lanes `Fontes || Metadados` em `HydrationOrchestratorService.run_single_step` (`yts_pages=6`, `sweep_batch=12`, `meta_batch=20`), mantendo persistência SQLite sequencial única ao final.
+  - **Sidecar Resiliente & CLI Multi-Worker:** `EmbeddedSidecarManager._serve_safely()` evita propagação de `Errno 98` / `SystemExit(3)` durante `--reload`, e `make run-sidecar` usa `--workers 4`.
+  - **Testes:** Suíte expandida para **79 testes aprovados** em `14.48s`.
+
+---
+
+## [Não Lançado] — ADR-016 (2026-11-20)
+
+### Adicionado e Alterado
+- **Redesign Master-Detail das Configurações, Linguagem Humana & Telemetria Viva (`ADR-016`, `DEC-001`..`DEC-005`):**
+  - **Telemetria Viva em Memória (`hydration_orchestrator.py` & `cascading_enricher.py`):** Adicionados `HydrationActivityEvent`, `current_stage`, `current_target`, `started_at`, `elapsed_seconds`, `items_processed_in_run`, `rate_per_minute`, `eta_seconds` e *ring buffer* `recent_events` (`deque(maxlen=15)`) sem contenção no SQLite.
+  - **Configurações Master-Detail Estilo IDE (`StatusConfigView.tsx` & `src/frontend/src/components/settings/`):** Substituído o monólito vertical por barra lateral fixa com filtro rápido (`SettingsSidebar.tsx`) e 4 painéis dedicados (`CatalogUpdatePanel.tsx`, `SourcesProvidersPanel.tsx`, `ExplorePrefsPanel.tsx`, `AdvancedMaintenancePanel.tsx`), com edição modal focada para fontes.
+  - **Linguagem Humana & Monitor de Atividade (`HydrationConsoleCard.tsx`):** Removidos jargões técnicos da UI, polling ajustado para `1.0s` enquanto ativo (pausando quando oculto/pausado) e exibidos velocidade (`itens/min`), tempo decorrido, ETA e Monitor de Atividade ao vivo.
+  - **Makefile (`run`):** Atualizado comando `make run` para `0.0.0.0:8005` e corrigido `start_hydration_pipeline` para `async def` em `src/backend/api/explore.py`.
+
+---
+
+## [Não Lançado] — ADR-015 (2026-11-19)
+
+### Adicionado e Alterado
+- **Motor Unificado dos 3 Pilares de Hidratação c/ Checkpoint `--resume`, Gatilho Inteligente `BOOTSTRAP <-> DELTA` e Cascata Hierárquica de 6 Degraus (`ADR-015`, `DEC-001`..`DEC-006`):**
+  - **`SmartBootstrapDetector` & `HydrationOrchestratorService` (`hydration_orchestrator.py`):** Detecção automática de maturidade (`IMDb >= 250k` e `EZTV >= 500` em `DELTA` vs instalação limpa ou cursores incompletos em `BOOTSTRAP`), worker cooperativo integrado ao `lifespan` de `main.py`, estado persistente `hydration_pipeline_v1` em `sync_state`, CLI `scripts/hydrate_ecosystem.py` + `make hydrate` e rotas `/api/explore/hydration/{status,start,pause,step,reset-cursor}` em `explore.py`.
+  - **Pilar 1B — Paginação Profunda, Compact Presence e Catalog Sweep:** `YIFYSourceAdapter` (`yify_adapter.py`) com cursor `next_page`, cálculo dinâmico de `total_pages` sobre `movie_count` e `compact_presence` em Batch UPSERT (`yts:presence:tt...` expandido sob demanda no Estágio 2); `TorrentApiPySourceAdapter` (`torrent_api_py_adapter.py`) e sidecar `:8009` com paginação real (`page=1..N`), 6 feeds de vídeo da APIBay (`glodls`), parser de títulos alternativos entre parênteses para `nyaasi` em `base.py` e `sweep_canonical_catalog_presence` em `sources_registry.py`.
+  - **Pilar 3 — `CascadingMetadataEnricher` (`cascading_enricher.py`):** Auto-cura bidirecional (`cross_db_self_heal`) entre `EZTVShow` (`sources.db`) e `IMDbCatalogShow` (`mainstream.db`) + cascata estrita não destrutiva (`COALESCE`) de 6 degraus (**1. IMDb** JSON-LD/`og:image` $\rightarrow$ **2. TMDB** `pt-BR`/`en-US`/`watch/providers` $\rightarrow$ **3. TVMaze** $\rightarrow$ **4. EZTV** Cross-DB $\rightarrow$ **5. YIFY** `movie_details.json` $\rightarrow$ **6. Wikidata Batch SPARQL P345 + Wikipédia PT/EN + Jikan v4**) sobre fila bipartida prioritária `Media-First` (`Sem Capa` $\rightarrow$ `Sem Sinopse`).
+  - **Console UI de 1 Botão (`HydrationConsoleCard.tsx`):** Novo painel unificado embarcado em `StatusConfigView.tsx` e `SourcesView.tsx` com alternância `Iniciar / Retomar` $\leftrightarrow$ `Pausar`, execução passo-a-passo, barras de progresso dos 3 pilares, cursores por fonte e proveniência por degrau.
+  - Adicionados testes herméticos em `tests/integration/test_three_pillar_hydration.py` (**77 passed**).
+
+---
+
+## [Unreleased] — ADR-014 (2026-11-19)
+
+### Added & Changed
+- **Official `sources-apis.md` Alignment, `Torrent-Api-py` 12-Site Catalog, Two-Stage Bipartite Sync & Sync Command Deck (`ADR-014`, `DEC-001`..`DEC-006`):**
+  - **YTS API v2 Canonical (`DEC-001`):** Migrated `YIFYSourceAdapter` (`yify_adapter.py`) and `DEFAULT_SOURCE_INSTANCES` (with idempotent migration in `ensure_sources_registered`) to `https://movies-api.accel.li/api/v2/list_movies.json`, supporting native filters (`quality`, `minimum_rating`, `sort_by`, `order_by`, `genre`, `with_rt_ratings`), full v2 enrichment (`movie_details.json`, `movie_suggestions.json`, `movie_parental_guides.json` via `GET /api/sources/yify/enrichment/{imdb_id}`), and `build_official_magnet(info_hash, title)` with URL-encoded `quote_plus(dn)` and all 10 official announce trackers.
+  - **EZTV Strict Alignment (`DEC-002`):** Normalized numeric `imdb_id` lookup without `tt` prefix (`?imdb_id=6048596`) and `limit=1..100` in `eztv_adapter.py` and `eztv.py`, added official RSS pulse parser (`https://myrss.org/eztv`) using stdlib `xml.etree.ElementTree`, and surfaced `https://eztvstatus.org/` in adapter diagnostics and UI cockpit cards.
+  - **12-Site `Torrent-Api-py` Curation (`DEC-003`):** Expanded `TorrentApiPySourceAdapter` to 12 sites (`tgx`, `nyaasi`, `bitsearch`, `glodls`, `magnetdl`, `limetorrent`, `torlock`, `kickass`, `zooqle`, `yts`, `1337x`, `piratebay`), enabled `supports_sync = True` via `/api/v1/recent` (Stage 1) and `/api/v1/search` (Stage 2), and replaced the `1337x` default seed with the resilient quartet (`tgx`, `nyaasi`, `bitsearch`, `glodls`).
+  - **Two-Stage Bipartite Sync (`DEC-004`, `DEC-005`):** Split Stage 1 structural presence sync (`incremental`, `baseline`, `library`, `prune`, canonical title matching against `mainstream.db`, and dead-seed pruning `POST /api/sources/prune`) from Stage 2 Just-in-Time SWR modal hydration (`TorrentModal.tsx` with format-aware `movie` vs `tv_show` routing, atomic `Replace-on-Success`, and YTS Intelligence strip).
+  - **Batch Sovereign Join & Sync Command Deck UI (`DEC-006`):** Enriched `GET /api/sources/catalog` via batch `WHERE imdb_id IN (...)` lookup against `IMDbCatalogShow` (`mainstream.db`) with canonical IMDb deduplication in `"all"` mode; redesigned `SourcesView.tsx` with 5 Sync Recipes, Fine-Tuning drawer, sequential Card-by-Card Orbital Wave (`Sidecar :8009 Offline` fast-skip), Cockpit Cards, and `⚡ Buscar & Ingerir ao Vivo` (`POST /api/sources/live-ingest`).
+  - Expanded hermetic integration tests in `tests/integration/test_source_plugins_contract.py` and `tests/integration/test_sources_and_preferences_api.py` (**73 passed**).
+
+---
+
+## [Unreleased] — ADR-013 (2026-11-19)
+
+### Added
+- **Extensible Pluggable External Sources System (`ADR-013`, `DEC-001`..`DEC-006`):**
+  - Created `src/backend/providers/sources/` plugin package with `pkgutil.iter_modules` autodiscovery (`discover_source_adapters()`), `BaseSourceAdapter`, `@register_source_adapter`, and 5 concrete adapters: `eztv_adapter.py`, `yify_adapter.py`, `torrent_api_py_adapter.py` (1:N sidecar adapter for `Ryuk-me/Torrent-Api-py` across `1337x`, `tgx`, `piratebay`, `nyaasi`, `bitsearch`, `limetorrent`, `yts`), `torznab_adapter.py` (stdlib `xml.etree.ElementTree` connector for Jackett/Prowlarr), and `unique_web_adapter.py` (CAPTCHA/Anti-Bot diagnostic detector).
+  - Added Zero-Trust security and scoring utilities (`validate_safe_url`, `mask_secret_config`, `merge_preserving_secrets`, `is_antibot_challenge`, `compute_title_match_confidence`).
+  - Evolved `ExternalSourceRecord` (`adapter_key`, `source_kind`, `config_json`, `priority`, `cooldown_until`) and `ExternalRelease` (`matched_by`, `match_confidence`, `last_checked_at`) in `src/backend/models/sources_db.py` with idempotent `ALTER TABLE ADD COLUMN` migration in `init_eztv_db()`.
+  - Upgraded `SourcesRegistryService` (`src/backend/services/sources_registry.py`) and `/api/sources` (`src/backend/api/sources.py`) with 1:N instance CRUD (`GET /api/sources/adapters`, `POST /api/sources`, `PATCH /api/sources/{key}`, `DELETE /api/sources/{key}`, `POST /api/sources/{key}/test`), 2-level circuit breaker (per-instance + shared host cooldown), and Lazy-Cache 24h (`>= 0.85` write-through to `ExternalRelease` vs `0.60–0.84` ephemeral `approx_matches` + `source_diagnostics` with `challenge_url`).
+  - Dehardcoded dynamic external source facet counts and SQL filtering in `DiscoveryEngineRepository` (`src/backend/repositories/discovery_engine.py`) and `ExplorerView.tsx`.
+  - Upgraded `StatusConfigView.tsx` with `+ Adicionar Fonte` drawer, expandable per-instance config editor, and `Testar` button; upgraded `TorrentModal.tsx` with `"Buscar Ao Vivo"` (`live=force`), query refinement (`q_override`), `44×44px` CAPTCHA manual browser handoff banner (`challenge_url`), and `"Correspondência aproximada (não salva)"` list.
+  - Added `tests/integration/test_source_plugins_contract.py` (`72 passed`).
+
+---
+
+## [Unreleased] — ADR-012 (2026-11-17)
+
+### Added
+- **Unified `Explorar` Experience & Hybrid Filter Engine (`ADR-012`, `DEC-001`, `DEC-005`):**
+  - Merged `Descobrir` and `Explorar Universo` into the unified `Explorar` tab (`Navbar.tsx` reduced to 4 main tabs + dedicated Status/Sync/Config trigger) with Adaptive Mode: renders `HeroBanner`, Quick-Intent bar, 3-item contrastive Roulette (*Roleta de Descoberta*), and curated carousels while idle, collapsing smoothly during search/filtering.
+  - Added `RequestAbortChannel` (`AbortController`), `350ms` text debounce, top-10 expandable genre accordion (`show_all_genres`), non-destructive linear progress bar keeping grid mounted, and hybrid `"Aplicar Filtros"` / optional `"Auto-aplicar"` toggle.
+- **Multi-Provider `Fontes de Dados` Layer & Unified `MediaBadge` (`DEC-002`):**
+  - Added isolated `sources_metadata` models (`ExternalSourceRecord`, `ExternalRelease`) in `src/backend/models/sources_db.py`, polymorphic registry `SourcesRegistryService` (`eztv`, `yify`, `1337x`) in `src/backend/services/sources_registry.py`, and `/api/sources/{summary,releases,catalog,sync}` routes in `src/backend/api/sources.py`, preserving `/api/catalog/*` and `/api/torrents/*` backwards compatibility.
+  - Replaced EZTV-coupled catalog UI with multi-provider `SourcesView.tsx` (`Fontes de Dados`), upgraded `EztvBadge.tsx` -> `MediaBadge.tsx`, generalized `TorrentModal.tsx` into provider-tabbed media sources modal, and annotated `/api/explore` & `/api/discovery` with `has_media`, `media_sources`, and `sources_count`.
+- **Central `Status, Sincronização & Config` & Hybrid Preferences (`DEC-003`):**
+  - Added `GET`/`PUT /api/explore/preferences` backed by `data/mainstream.db` `sync_state` (`ExplorePreferencesRepository`), `preferencesStorage.ts` + `PreferencesContext.tsx`, and `StatusConfigView.tsx` accessed from a `44×44px` gear + health dot button in `Navbar.tsx`.
+- **Interactive `ShowCard` Redesign & WCAG 2.2 AA Hardening (`DEC-004`, `DEC-006`):**
+  - Refactored `ShowCard.tsx` to stack all normalized streaming `ProviderBadge`s above `StatusBadge` on `>= 190px` posters (condensing automatically to `1 + N` below `190px` on `375px` mobile), display `MediaBadge` below the IMDb rating, support configurable clickable badges (`stopPropagation()` + dynamic `aria-label`/tooltip), and expose a `44×44px` expandable quick-action drawer.
+  - Added `:focus-visible` outline and `@media (prefers-reduced-motion: reduce)` in `index.css`, explicit `<label>` on global search in `Navbar.tsx`, and 5 new tests in `tests/integration/test_sources_and_preferences_api.py` (`69 passed`).
+
+---
+
 ## [0.7.0] - 2026-11-17
 
 ### Added
