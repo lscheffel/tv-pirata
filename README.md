@@ -1,11 +1,11 @@
 # TV Pirata 🏴‍☠️
 
-[![Version](https://img.shields.io/badge/version-v0.7.0-red.svg)](#)
+[![Version](https://img.shields.io/badge/version-v0.8.0-red.svg)](#)
 [![Status](https://img.shields.io/badge/status-active-success.svg)](#)
 [![Python](https://img.shields.io/badge/python-3.14+-blue.svg)](#)
 [![Frontend](https://img.shields.io/badge/frontend-React%2019%20%2B%20Tailwind-38bdf8.svg)](#)
 [![Backend](https://img.shields.io/badge/backend-FastAPI%20%2B%20SQLModel-009688.svg)](#)
-[![Tests](https://img.shields.io/badge/tests-64%20passing-brightgreen.svg)](#)
+[![Tests](https://img.shields.io/badge/tests-95%20passing-brightgreen.svg)](#)
 [![Governance](https://img.shields.io/badge/governance-SynPraxis%20SOTA-purple.svg)](#)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](#)
 
@@ -22,8 +22,8 @@ A plataforma é estruturada em uma **Arquitetura de 3 Camadas**:
 
 | Camada | Escopo e Responsabilidades | Módulos Principais |
 | :--- | :--- | :--- |
-| **Camada 1 — Audiovisual Discovery Core** | Domínio canônico universal (`IMDbCatalogShow` com `279.362` obras e `4.529.748` episódios + `MediaWork` em `data/mainstream.db`), taxonomia canônica unificada (`canonical_taxonomy.py`: 31 categorias PT-BR, 25 streamings normalizados, 8 formatos, 8 fontes de dados), busca bilíngue PT-BR/EN-US via `FTS5` (`shows_fts` sem acentos) com ranking de correspondência exata/similaridade, motor SQL Pushdown (`DiscoveryEngineRepository`), facetas exatas materializadas (`global_facets_v2`), descoberta por filmografia/colaborações e cruzamento instantâneo com a base EZTV (`has_eztv`, `eztv_available`, `eztv_show_id`). | `canonical_taxonomy.py`, `catalog_domain.py`, `entity_resolution.py`, `federated_catalog.py`, `discovery_engine.py`, `explore.py`, `ExplorerView.tsx`, `ShowBadges.tsx`, `EztvBadge.tsx` |
-| **Camada 2 — Personal Media Ecosystem** | Arquitetura Dual-SSOT (`data/mainstream.db` + `data/sources.db`), biblioteca pessoal (`ShowRecord`), progresso por episódio (`EpisodeWatchRecord`), disponibilidade SMB (`LocalMediaRecord`), catálogo dedicado de séries/episódios e torrents P2P da EZTV (`EZTVShow` `860` séries / `140.571` episódios, `CatalogShow`, `CatalogRelease`) em `data/sources.db` com `shows_fts` e propagação bidirecional de selos e disponibilidade para `mainstream.db`, e alertas assíncronos em segundo plano (`BackgroundSyncService`). | `db.py`, `eztv_db.py`, `cache.py`, `library.py`, `catalog.py`, `notification.py`, `catalog_indexer.py`, `scheduler.py`, `LibraryView.tsx`, `CatalogView.tsx` |
+| **Camada 1 — Audiovisual Discovery Core** | Domínio canônico universal (`IMDbCatalogShow` com `279.362` obras e `4.529.748` episódios + `MediaWork` em `data/mainstream.db`), taxonomia canônica unificada (`canonical_taxonomy.py`: 31 categorias PT-BR, 25 streamings normalizados, 8 formatos, fontes multi-provedor), experiência unificada **Explorar** (Modo Adaptativo + Roleta + Filtros Híbridos com `AbortController`), busca bilíngue PT-BR/EN-US via `FTS5` (`shows_fts` sem acentos) com ranking exato/similaridade, motor SQL Pushdown (`DiscoveryEngineRepository`), facetas exatas materializadas (`global_facets_v2`), preferências híbridas (`/api/explore/preferences`) e sinalização agnóstica de disponibilidade (`has_media`, `media_sources`, `sources_count`, `has_eztv`). | `canonical_taxonomy.py`, `catalog_domain.py`, `entity_resolution.py`, `federated_catalog.py`, `discovery_engine.py`, `preferences.py`, `explore.py`, `ExplorerView.tsx`, `ShowBadges.tsx`, `MediaBadge.tsx`, `ShowCard.tsx`, `StatusConfigView.tsx` |
+| **Camada 2 — External Sources & Personal Media Ecosystem** | Arquitetura Dual-SSOT (`data/mainstream.db` + `data/sources.db`), sistema extensível de plugins 1:N (`src/backend/providers/sources/`: `eztv`, `yify`, `torrent_api_py`, `torznab`, `unique_web`) isolados em `sources_metadata` (`ExternalSourceRecord`, `ExternalRelease`) + `EZTVShow` `860` séries / `140.571` episódios, `CatalogShow`, `CatalogRelease` com Lazy-Cache 24h e alerta manual de CAPTCHA, servidos por `/api/sources/*` e `SourcesView.tsx` (**Fontes de Dados**), biblioteca pessoal (`ShowRecord`), progresso por episódio (`EpisodeWatchRecord`), disponibilidade SMB (`LocalMediaRecord`), modal multi-fonte (`TorrentModal.tsx`) e alertas assíncronos em segundo plano (`BackgroundSyncService`). | `providers/sources/*`, `db.py`, `eztv_db.py`, `sources_db.py`, `sources_registry.py`, `sources.py`, `cache.py`, `library.py`, `catalog.py`, `notification.py`, `catalog_indexer.py`, `scheduler.py`, `LibraryView.tsx`, `SourcesView.tsx`, `TorrentModal.tsx` |
 | **Camada 3 — Personalization & Intelligence** | Motor objetivo de similaridade multi-critério (interseção de gêneros, diretores/criadores, elenco, formato e proximidade temporal com justificativa explícita), coleções inteligentes (`CollectionRecord` + `filter_criteria`) e exclusão de títulos já assistidos. | `discovery_engine.py`, `collections.py`, `CollectionsView.tsx` |
 
 ---
@@ -33,17 +33,18 @@ A plataforma é estruturada em uma **Arquitetura de 3 Camadas**:
 ```mermaid
 flowchart TD
     subgraph UI["Frontend Cinemático SPA (React 19 + TypeScript + Tailwind OLED-Safe)"]
-        Nav["Navbar (Busca Debounced + Badge de Alertas)"]
-        ExpView["ExplorerView (Explorar Universo - Camada 1)"]
-        CatView["CatalogView (Catálogo P2P EZTV - Camada 2)"]
-        LibView["LibraryView (Minha Biblioteca & Watch Progress - Camada 2)"]
-        ColView["CollectionsView (Coleções Inteligentes & Tags - Camada 3)"]
+        Nav["Navbar (4 Abas + Botao 44x44 Status/Sync/Config)"]
+        ExpView["ExplorerView (Explorar Unificado - Modo Adaptativo)"]
+        CatView["SourcesView (Fontes de Dados: EZTV, YIFY, 1337x)"]
+        CfgView["StatusConfigView (Dual-SSOT + Preferencias)"]
+        LibView["LibraryView (Minha Biblioteca & Watch Progress)"]
+        ColView["CollectionsView (Colecoes Inteligentes & Tags)"]
     end
 
     subgraph API["FastAPI REST Server (/api)"]
-        R_Exp["/api/explore (Obras, Facetas, Pessoas, Calendário, Rankings)"]
+        R_Exp["/api/explore (Obras, Facetas, Preferencias, Pessoas, Agenda)"]
         R_Disc["/api/discovery (Busca & Trending Online)"]
-        R_Cat["/api/catalog & /api/torrents (Acervo P2P & Magnets)"]
+        R_Cat["/api/sources, /api/catalog & /api/torrents (Multi-Fonte & Magnets)"]
         R_Lib["/api/library & /api/watches (Biblioteca & Episódios)"]
         R_Notif["/api/notifications (Alertas & Status do Scheduler)"]
         R_Col["/api/collections (Smart Collections & Tags)"]
@@ -238,7 +239,8 @@ Acesse no navegador:
 | `make build-front` | Compila a SPA React 19 + TypeScript + Tailwind para `src/backend/static/dist/` |
 | `make dev-front` | Inicia o servidor Vite com Hot Module Replacement (HMR) em `http://127.0.0.1:5173` |
 | `make sync-catalog` | Sincroniza e enriquece as páginas mais recentes de torrents da EZTV no banco local |
-| `make test` | Executa a suíte completa de **64 testes automatizados** (100% offline/herméticos) |
+| `make hydrate` | Executa o Motor Unificado dos 3 Pilares com checkpoint retomável (`scripts/hydrate_ecosystem.py --resume`) |
+| `make test` | Executa a suíte completa de **79 testes automatizados** (100% offline/herméticos) |
 | `make lint` | Executa análise estática de código Python via `ruff check src/ tests/` |
 | `make format` | Formata automaticamente o código-fonte com `ruff format src/ tests/` |
 | `make setup-hooks` | Instala o `scripts/quality_gate.sh` como hook `pre-commit` do Git |
@@ -257,3 +259,8 @@ Todas as decisões estruturais estão documentadas e auditadas em [docs/adr/ADR-
 - **ADR-009 (Consolidada/Arquivada):** Separação de Bases (`tv_pirata.db` vs `eztv_metadata.db`), Entrelaçamento EZTV e Sistema Universal de Badges (`StatusBadge`, `ProviderBadge`, `EztvBadge`).
 - **ADR-010 (Consolidada/Arquivada):** Otimização de Desempenho de Leitura Dual-SQLite (`PRAGMA`s WAL/mmap), Estatísticas Materializadas, `EngineScopedCache` com Fingerprint e Índice Virtual `FTS5`.
 - **ADR-011 (Consolidada/Arquivada):** Consolidação Dual-SSOT (`data/mainstream.db` + `data/sources.db`), IMDb como Âncora Universal (`279k+` Títulos / `4.5M+` Episódios), Busca Bilíngue `FTS5`, Taxonomia Canônica (`31` Categorias / `25` Streamings / `8` Fontes) e Motor SQL Pushdown.
+- **ADR-012 (Consolidada/Arquivada):** Experiência Unificada **Explorar** (Modo Adaptativo + Roleta + Filtros Híbridos com `AbortController`), camada multi-provedor **Fontes de Dados**, `MediaBadge`, Central `StatusConfigView` com preferências híbridas (`/api/explore/preferences`), `ShowCard` com empilhamento completo/`1+N` e WCAG 2.2 AA.
+- **ADR-013 & ADR-014 (Consolidadas/Arquivadas):** Sistema Extensível de Plugins 1:N (`Torrent-Api-py` 12 sites + Sidecar `:8009`, `Torznab`, `UniqueWeb`), alinhamento `sources-apis.md` (YTS `movies-api.accel.li` + EZTV RSS), Sincronia Bipartida em 2 Etapas e **Sync Command Deck**.
+- **ADR-015 (Consolidada/Arquivada):** Motor Unificado dos 3 Pilares de Hidratação c/ Checkpoint `--resume`, Gatilho Inteligente de Maturidade (`BOOTSTRAP` $\leftrightarrow$ `DELTA`), Compact Presence + Catalog Sweep (`YTS` & Sidecar `:8009`), Auto-Cura Cross-DB e Cascata Hierárquica de 6 Degraus (`IMDb -> TMDB -> TVMaze -> EZTV -> YIFY -> Wikidata/Wikipédia/Jikan v4`).
+- **ADR-016 (Consolidada/Arquivada):** Redesign Master-Detail IDE em `StatusConfigView.tsx` (`SettingsSidebar` + 4 painéis dedicados), linguagem 100% humana e telemetria viva no `HydrationOrchestratorService` (etapa/alvo atual, `rate_per_minute`, `eta_seconds` e *ring buffer* `recent_events`).
+- **ADR-017 (Consolidada/Arquivada):** Paralelismo Bifurcado em 3 fases (`Prepare DB -> Fan-out HTTP -> Fan-in DB`) com [`domain_concurrency.py`](file:///home/loupan/projetosVS/tv-pirata/src/backend/core/domain_concurrency.py) (`WeakKeyDictionary` por event loop), pool `httpx.AsyncClient` Keep-Alive, correção `422` do sidecar e lotes `6/12/20`.

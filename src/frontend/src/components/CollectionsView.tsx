@@ -2,16 +2,21 @@ import React, { useState, useEffect } from "react";
 import { Layers, Tag, Plus, Star, FolderPlus } from "lucide-react";
 import { CollectionRecord, ShowRecord, TagRecord, UnifiedShow } from "../types";
 import { api } from "../services/api";
+import { useTitlePatch } from "../context/TitlePatchContext";
 import { useToast } from "../context/ToastContext";
+import { TitleQuickActionsMenu } from "./TitleQuickActionsMenu";
 
 interface CollectionsViewProps {
   onOpenDetails: (show: UnifiedShow) => void;
+  onOpenTorrents?: (show: UnifiedShow) => void;
 }
 
 export const CollectionsView: React.FC<CollectionsViewProps> = ({
   onOpenDetails,
+  onOpenTorrents,
 }) => {
   const { showToast } = useToast();
+  const { resolveUnifiedShow } = useTitlePatch();
   const [tags, setTags] = useState<TagRecord[]>([]);
   const [collections, setCollections] = useState<CollectionRecord[]>([]);
   const [selectedCollection, setSelectedCollection] = useState<CollectionRecord | null>(null);
@@ -102,23 +107,24 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
     }
   };
 
-  const convertToUnified = (s: ShowRecord): UnifiedShow => ({
-    id: s.tmdb_id || s.id,
-    tmdb_id: s.tmdb_id,
-    tvmaze_id: s.tvmaze_id || undefined,
-    imdb_id: s.imdb_id || undefined,
-    title: s.title,
-    original_title: s.original_title || undefined,
-    overview: s.overview,
-    poster_url: s.poster_url || undefined,
-    backdrop_url: s.backdrop_url || undefined,
-    rating: s.rating,
-    genres: s.genres ? s.genres.split(",").map((g) => g.trim()) : [],
-    first_air_date: s.first_air_date || undefined,
-    status: s.status || undefined,
-    source_provider: "collection",
-    seasons: [],
-  });
+  const convertToUnified = (s: ShowRecord): UnifiedShow =>
+    resolveUnifiedShow({
+      id: s.tmdb_id || s.id,
+      tmdb_id: s.tmdb_id || undefined,
+      tvmaze_id: s.tvmaze_id || undefined,
+      imdb_id: s.imdb_id || undefined,
+      title: s.title,
+      original_title: s.original_title || undefined,
+      overview: s.overview,
+      poster_url: s.poster_url || undefined,
+      backdrop_url: s.backdrop_url || undefined,
+      rating: s.rating,
+      genres: s.genres ? s.genres.split(",").map((g) => g.trim()) : [],
+      first_air_date: s.first_air_date || undefined,
+      status: s.status || undefined,
+      source_provider: "collection",
+      seasons: [],
+    });
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-24 pb-16">
@@ -257,27 +263,34 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                         className="group relative flex flex-col rounded-xl overflow-hidden bg-surface border border-white/5 hover:border-white/15 cursor-pointer transition-all hover:scale-[1.02]"
                       >
                         <div className="relative aspect-[2/3] w-full bg-surface-elevated">
-                          {item.poster_url ? (
+                          {unified.poster_url ? (
                             <img
-                              src={item.poster_url}
-                              alt={item.title}
+                              src={unified.poster_url}
+                              alt={unified.title}
                               loading="lazy"
                               className="w-full h-full object-cover"
                             />
                           ) : (
                             <div className="w-full h-full flex items-center justify-center p-2 text-xs text-slate-500 text-center">
-                              {item.title}
+                              {unified.title}
                             </div>
                           )}
-                          {item.rating > 0 && (
+                          {unified.rating > 0 && (
                             <div className="absolute top-2 right-2 flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/75 text-yellow-400 text-xs font-bold">
                               <Star className="w-3 h-3 fill-yellow-400" />
-                              {item.rating.toFixed(1)}
+                              {unified.rating.toFixed(1)}
                             </div>
                           )}
+                          <div className="absolute bottom-1.5 right-1.5 z-20">
+                            <TitleQuickActionsMenu
+                              show={unified}
+                              onOpenTorrents={onOpenTorrents}
+                              compact
+                            />
+                          </div>
                         </div>
                         <div className="p-2.5">
-                          <h4 className="text-xs font-bold text-white truncate">{item.title}</h4>
+                          <h4 className="text-xs font-bold text-white truncate">{unified.title}</h4>
                         </div>
                       </div>
                     );

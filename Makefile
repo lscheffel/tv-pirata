@@ -13,7 +13,7 @@ PYTHON ?= $(shell if [ -f $(VENV_BIN)/python ]; then echo $(VENV_BIN)/python; el
 PYTEST ?= $(shell if [ -f $(VENV_BIN)/pytest ]; then echo $(VENV_BIN)/pytest; else which pytest 2>/dev/null || echo pytest; fi)
 RUFF   ?= $(shell if [ -f $(VENV_BIN)/ruff ]; then echo $(VENV_BIN)/ruff; else which ruff 2>/dev/null || echo ruff; fi)
 
-.PHONY: help bootstrap test lint format setup-hooks run spx-sync clean build-front dev-front sync-catalog
+.PHONY: help bootstrap test lint format setup-hooks run run-sidecar spx-sync clean build-front dev-front sync-catalog
 
 help:
 	@echo "Comandos disponíveis no workspace:"
@@ -49,7 +49,10 @@ format:
 	$(RUFF) format src/ tests/
 
 run:
-	$(PYTHON) -m uvicorn src.backend.main:app --host 127.0.0.1 --port 8000 --reload
+	.venv/bin/python -m uvicorn src.backend.main:app --host 0.0.0.0 --port 8005 --reload
+
+run-sidecar:
+	.venv/bin/python -m uvicorn src.backend.sidecar.torrent_api_sidecar:sidecar_app --host 127.0.0.1 --port 8009 --workers 4
 
 build-front:
 	@echo "[+] Compilando SPA Frontend com Vite..."
@@ -61,6 +64,10 @@ dev-front:
 sync-catalog:
 	@echo "[+] Executando sincronização do catálogo EZTV..."
 	$(PYTHON) scripts/sync_catalog.py --pages 5
+
+hydrate:
+	@echo "[+] Executando Motor Unificado dos 3 Pilares com Checkpoint (--resume)..."
+	PYTHONPATH=. $(PYTHON) scripts/hydrate_ecosystem.py --resume
 
 setup-hooks:
 	@mkdir -p .git/hooks

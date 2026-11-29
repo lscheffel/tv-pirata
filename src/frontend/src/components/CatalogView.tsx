@@ -1,467 +1,1225 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Flame,
-  Star,
-  Users,
-  Download,
-  RefreshCw,
-  Search,
-  Filter,
-  Film,
-  Zap,
-  Bookmark,
-  Check,
-  Layers,
-  Sparkles,
+  Calendar,
+  ChevronDown,
+  ChevronUp,
+  Compass,
   Database,
+  Filter,
+  GitMerge,
+  Pin,
+  RotateCcw,
+  SlidersHorizontal,
+  Star,
+  Tv,
+  Users,
 } from "lucide-react";
-import { CatalogGenreCount, CatalogShow, CatalogStats, UnifiedShow } from "../types";
-import { api } from "../services/api";
+import {
+  CalendarEventItem,
+  DiscoveryFacets,
+  FilterSnapshot,
+  MediaWorkSummary,
+  PersonDossier,
+  PersonSummary,
+  SharedCollaborationResponse,
+  UnifiedShow,
+} from "../types";
+import { api, isAbortError, RequestAbortChannel } from "../services/api";
+import { useExplorePreferences } from "../context/PreferencesContext";
 import { useToast } from "../context/ToastContext";
-import { EztvBadge } from "./EztvBadge";
-import { ProviderBadge, StatusBadge } from "./ShowBadges";
+import { ShowCard } from "./ShowCard";
+import { AppTabId } from "./Navbar";
+
+export const INITIAL_FILTERS: FilterSnapshot = {
+  selectedTypes: [],
+  genresAny: [],
+  genresAll: [],
+  genresNot: [],
+  selectedProviders: [],
+  selectedSources: [],
+  selectedStatus: "",
+  yearFrom: "",
+  yearTo: "",
+  minRating: 0,
+  minRuntime: "",
+  personFilter: "",
+  roleFilter: "",
+  excludeWatched: false,
+  onlyWithP2P: false,
+  sortBy: "rating",
+};
 
 interface CatalogViewProps {
+  filters: FilterSnapshot;
+  onFiltersChange: (next: FilterSnapshot) => void;
+  globalSearchQuery: string;
+  onGlobalSearchChange: (q: string) => void;
   onOpenDetails: (show: UnifiedShow) => void;
   onOpenTorrents: (show: UnifiedShow) => void;
-  onSaveToLibrary?: (show: UnifiedShow) => void;
-  savedShowIds?: Set<number>;
+  onSaveToLibrary: (show: UnifiedShow) => void;
+  onNavigateTab: (tab: AppTabId) => void;
+  savedShowIds: Set<number>;
+  refreshSignal?: number;
+}
+
+const WORK_TYPE_LABELS: Record<string, string> = {
+  movie: "Filme",
+  tv_show: "Série de TV",
+  mini_series: "Minissérie",
+  tv_movie: "Telefilme",
+  documentary: "Documentário",
+  animation: "Animação",
+  special: "Especial & Reality",
+  short: "Curta-Metragem",
+};
+
+const STATIC_METADATA_SOURCES: Array<{ key: string; label: string; accent: string }> = [
+  { key: "p2p_active", label: "Seeds Ativos", accent: "text-emerald-200 border-emerald-400/50 bg-emerald-500/20" },
+  { key: "imdb", label: "IMDb Universal", accent: "text-amber-200 border-amber-400/50 bg-amber-500/20" },
+  { key: "tmdb", label: "TMDB Hidratado", accent: "text-sky-200 border-sky-400/50 bg-sky-500/20" },
+  { key: "ptbr", label: "Sinopse PT-BR", accent: "text-green-200 border-green-400/50 bg-green-500/20" },
+  { key: "youtube_trailer", label: "Trailer YouTube", accent: "text-rose-200 border-rose-400/50 bg-rose-500/20" },
+  { key: "tvmaze", label: "TVMaze Séries", accent: "text-cyan-200 border-cyan-400/50 bg-cyan-500/20" },
+  { key: "personal_library", label: "Minha Biblioteca", accent: "text-purple-200 border-purple-400/50 bg-purple-500/20" },
+];
+
+const STATUS_OPTIONS: Array<{ key: string; label: string }> = [
+  { key: "", label: "Qualquer Status" },
+  { key: "Running", label: "Em Exibição (Running)" },
+  { key: "Ended", label: "Finalizada (Ended)" },
+  { key: "Released", label: "Lançado (Released)" },
+  { key: "To Be Determined", label: "A Definir (TBD)" },
+  { key: "Canceled", label: "Cancelada" },
+];
+
+const ALL_CANONICAL_GENRES_FALLBACK: string[] = [
+  "Drama", "Comédia", "Romance", "Suspense", "Ação", "Crime & Investigação",
+  "Documentário", "Aventura", "Terror", "Família", "Mistério", "Fantasia",
+  "Ficção Científica", "Cinema TV", "Animação", "História", "Música",
+  "Biografia", "Guerra & Política", "Reality-TV", "Faroeste", "Musical",
+  "Esporte", "Infantil / Kids", "Talk-Show", "Game-Show", "Adulto",
+  "Novela / Soap", "Notícias", "Film-Noir", "Curta-Metragem",
+];
+
+const ALL_CANONICAL_PROVIDERS_FALLBACK: string[] = [
+  "Netflix", "Prime Video", "Max", "Disney+", "Globoplay", "Apple TV+",
+  "Paramount+", "Crunchyroll", "MUBI", "Looke", "Claro tv+", "Hulu",
+  "Peacock / NBC", "BBC", "Discovery", "FOX / FX", "CBS", "ABC",
+  "YouTube", "AMC+", "Cartoon Network", "Nickelodeon", "MTV / Comedy Central",
+  "History / A&E", "The CW",
+];
+
+const CONFIDENCE_BADGES: Record<string, { label: string; color: string }> = {
+  confirmed: { label: "Confirmado", color: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30" },
+  estimated: { label: "Estimado", color: "bg-amber-500/20 text-amber-300 border-amber-500/30" },
+  announced: { label: "Anunciado", color: "bg-purple-500/20 text-purple-300 border-purple-500/30" },
+};
+
+function formatFacetCount(n: number): string {
+  return (n ?? 0).toLocaleString("pt-BR");
+}
+
+function normalizeLookupKey(raw: string): string {
+  return raw.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+}
+
+function countActiveFilters(f: FilterSnapshot): number {
+  return (
+    (f.personFilter.trim() ? 1 : 0) +
+    (f.roleFilter ? 1 : 0) +
+    f.selectedTypes.length +
+    f.genresAny.length +
+    f.genresAll.length +
+    f.genresNot.length +
+    f.selectedProviders.length +
+    f.selectedSources.length +
+    (f.selectedStatus ? 1 : 0) +
+    (f.yearFrom ? 1 : 0) +
+    (f.yearTo ? 1 : 0) +
+    (f.minRating > 0 ? 1 : 0) +
+    (f.minRuntime ? 1 : 0) +
+    (f.excludeWatched ? 1 : 0) +
+    (f.onlyWithP2P ? 1 : 0) +
+    (f.sortBy !== "rating" ? 1 : 0)
+  );
 }
 
 export const CatalogView: React.FC<CatalogViewProps> = ({
+  filters,
+  onFiltersChange,
+  globalSearchQuery,
+  onGlobalSearchChange,
   onOpenDetails,
   onOpenTorrents,
   onSaveToLibrary,
-  savedShowIds = new Set(),
+  onNavigateTab,
+  savedShowIds,
+  refreshSignal = 0,
 }) => {
   const { showToast } = useToast();
-  const [shows, setShows] = useState<CatalogShow[]>([]);
-  const [stats, setStats] = useState<CatalogStats | null>(null);
-  const [genres, setGenres] = useState<CatalogGenreCount[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [isSyncing, setIsSyncing] = useState(false);
-  const [isEnriching, setIsEnriching] = useState(false);
-  const [isUpdatingCanonical, setIsUpdatingCanonical] = useState(false);
+  const { preferences, updatePreferences } = useExplorePreferences();
+  const abortChannelRef = useRef<RequestAbortChannel>(new RequestAbortChannel());
 
-  // Filters
-  const [searchTerm, setSearchTerm] = useState("");
-  const [sortBy, setSortBy] = useState("seeds");
-  const [minSeeds, setMinSeeds] = useState(0);
-  const [selectedGenre, setSelectedGenre] = useState("ALL");
-  const [syncBatchPages, setSyncBatchPages] = useState(15);
-  const [totalShows, setTotalShows] = useState(0);
+  const [subMode, setSubMode] = useState<"filters" | "people" | "calendar">("filters");
+  const [panelOpen, setPanelOpen] = useState<boolean>(true);
+  const [showAllProviders, setShowAllProviders] = useState<boolean>(false);
 
-  const loadStats = useCallback(() => {
-    api.catalog
-      .getStats()
-      .then((data) => setStats(data))
-      .catch((err) => console.error("Erro ao carregar stats do catálogo:", err));
-  }, []);
+  const [debouncedQueryText, setDebouncedQueryText] = useState<string>(globalSearchQuery);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedQueryText(globalSearchQuery), 350);
+    return () => clearTimeout(timer);
+  }, [globalSearchQuery]);
 
-  const loadGenres = useCallback(() => {
-    api.catalog
-      .getGenres()
-      .then((data) => setGenres(data))
-      .catch((err) => console.error("Erro ao carregar gêneros do catálogo:", err));
-  }, []);
+  const [draft, setDraft] = useState<FilterSnapshot>(filters);
+  useEffect(() => {
+    setDraft(filters);
+  }, [filters]);
 
-  const loadShows = useCallback(() => {
-    setLoading(true);
-    api.catalog
-      .getShows({
-        search: searchTerm.trim() || undefined,
-        genre: selectedGenre !== "ALL" ? selectedGenre : undefined,
-        sort_by: sortBy,
-        min_seeds: minSeeds,
-        page_size: 60,
-      })
-      .then((data) => {
-        setShows(data.items);
-        setTotalShows(data.total);
-      })
-      .catch((err) => {
-        console.error("Erro ao carregar catálogo:", err);
-        showToast("Erro ao carregar séries do catálogo", "error");
-      })
-      .finally(() => setLoading(false));
-  }, [searchTerm, selectedGenre, sortBy, minSeeds, showToast]);
+  const [debouncedPerson, setDebouncedPerson] = useState<string>(draft.personFilter);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedPerson(draft.personFilter), 350);
+    return () => clearTimeout(timer);
+  }, [draft.personFilter]);
 
   useEffect(() => {
-    loadStats();
-    loadGenres();
-    loadShows();
-  }, [loadStats, loadGenres, loadShows]);
-
-  const handleSync = async () => {
-    setIsSyncing(true);
-    showToast(`Sincronizando ${syncBatchPages} páginas da EZTV (~${syncBatchPages * 100} releases)...`, "info");
-    try {
-      const res = await api.catalog.sync(syncBatchPages);
-      showToast(
-        `Catálogo atualizado! +${res.telemetry.torrents_indexed} releases, ${res.telemetry.shows_created} novas séries.`,
-        "success"
-      );
-      loadStats();
-      loadGenres();
-      loadShows();
-    } catch {
-      showToast("Falha ao sincronizar catálogo EZTV", "error");
-    } finally {
-      setIsSyncing(false);
+    if (preferences.auto_apply_filters) {
+      onFiltersChange({ ...draft, personFilter: debouncedPerson });
     }
-  };
+  }, [draft, debouncedPerson, preferences.auto_apply_filters, onFiltersChange]);
 
-  const handleEnrichPending = async () => {
-    setIsEnriching(true);
-    showToast("Buscando capas e metadados para séries pendentes...", "info");
-    try {
-      const res = await api.catalog.enrichPending(150);
-      showToast(`Enriquecimento concluído! ${res.shows_enriched} séries atualizadas com capas e sinopses.`, "success");
-      loadStats();
-      loadGenres();
-      loadShows();
-    } catch {
-      showToast("Falha no enriquecimento de metadados", "error");
-    } finally {
-      setIsEnriching(false);
+  const hasPendingDraftChanges = useMemo(
+    () => JSON.stringify(draft) !== JSON.stringify(filters),
+    [draft, filters]
+  );
+
+  const [works, setWorks] = useState<MediaWorkSummary[]>([]);
+  const [totalWorks, setTotalWorks] = useState<number>(0);
+  const [facets, setFacets] = useState<DiscoveryFacets | null>(null);
+  const [dynamicPluginSources, setDynamicPluginSources] = useState<
+    Array<{ key: string; label: string; accent: string }>
+  >([]);
+  const [initialLoading, setInitialLoading] = useState<boolean>(true);
+  const [isRefetching, setIsRefetching] = useState<boolean>(false);
+
+  useEffect(() => {
+    api.sources
+      .getSummary()
+      .then((res) => {
+        const dynamicOpts = res.sources
+          .filter((s) => s.enabled || s.total_releases > 0)
+          .map((s) => ({
+            key: s.source_key,
+            label: `${s.display_name} (sources.db)`,
+            accent: "text-emerald-200 border-emerald-400/50 bg-emerald-500/20",
+          }));
+        setDynamicPluginSources(dynamicOpts);
+      })
+      .catch(() => { });
+  }, [refreshSignal]);
+
+  const dataSourceOptions = useMemo(
+    () => [
+      {
+        key: "media",
+        label: "Com Mídia (Qualquer Fonte)",
+        accent: "text-teal-200 border-teal-400/50 bg-teal-500/20",
+      },
+      ...dynamicPluginSources,
+      ...STATIC_METADATA_SOURCES,
+    ],
+    [dynamicPluginSources]
+  );
+
+  const [peopleList, setPeopleList] = useState<PersonSummary[]>([]);
+  const [selectedPerson, setSelectedPerson] = useState<PersonDossier | null>(null);
+  const [collabA, setCollabA] = useState<string>("Denis Villeneuve");
+  const [collabB, setCollabB] = useState<string>("Rebecca Ferguson");
+  const [collabResult, setCollabResult] = useState<SharedCollaborationResponse | null>(null);
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEventItem[]>([]);
+  const [calendarConfidenceFilter, setCalendarConfidenceFilter] = useState<string>("");
+
+  useEffect(() => {
+    const ch = abortChannelRef.current;
+    return () => ch.abort();
+  }, []);
+
+  const executeQuery = useCallback(() => {
+    const signal = abortChannelRef.current.nextSignal();
+    setIsRefetching(true);
+    api.explore
+      .getWorks(
+        {
+          q: debouncedQueryText.trim() || undefined,
+          work_types: filters.selectedTypes.length ? filters.selectedTypes.join(",") : undefined,
+          genres_any: filters.genresAny.length ? filters.genresAny.join(",") : undefined,
+          genres_all: filters.genresAll.length ? filters.genresAll.join(",") : undefined,
+          genres_not: filters.genresNot.length ? filters.genresNot.join(",") : undefined,
+          streaming_providers: filters.selectedProviders.length
+            ? filters.selectedProviders.join(",")
+            : undefined,
+          status: filters.selectedStatus || undefined,
+          year_from: filters.yearFrom ? parseInt(filters.yearFrom, 10) : undefined,
+          year_to: filters.yearTo ? parseInt(filters.yearTo, 10) : undefined,
+          min_rating: filters.minRating > 0 ? filters.minRating : undefined,
+          min_runtime: filters.minRuntime ? parseInt(filters.minRuntime, 10) : undefined,
+          person_query: filters.personFilter.trim() || undefined,
+          role_type: filters.roleFilter || undefined,
+          exclude_watched: filters.excludeWatched || undefined,
+          only_with_p2p: filters.onlyWithP2P || undefined,
+          data_sources: filters.selectedSources.length
+            ? filters.selectedSources.join(",")
+            : undefined,
+          sort_by: filters.sortBy,
+          page_size: 48,
+        },
+        { signal }
+      )
+      .then((res) => {
+        setWorks(res.items);
+        setTotalWorks(res.total);
+        setFacets(res.facets);
+      })
+      .catch((err) => {
+        if (isAbortError(err)) return;
+        showToast("Erro ao consultar catálogo unificado", "error");
+      })
+      .finally(() => {
+        if (!signal.aborted) {
+          setInitialLoading(false);
+          setIsRefetching(false);
+        }
+      });
+  }, [debouncedQueryText, filters, showToast, refreshSignal]);
+
+  useEffect(() => {
+    executeQuery();
+  }, [executeQuery]);
+
+  useEffect(() => {
+    if (subMode === "people") {
+      api.explore
+        .getPeople()
+        .then((data) => {
+          setPeopleList(data);
+          if (data.length > 0 && !selectedPerson) {
+            api.explore.getPersonDossier(data[0].id).then(setSelectedPerson);
+          }
+        })
+        .catch(() => { });
+      api.explore.getCollaborations(collabA, collabB).then(setCollabResult).catch(() => { });
+    } else if (subMode === "calendar") {
+      api.explore
+        .getCalendar({ confidence_level: calendarConfidenceFilter || undefined })
+        .then(setCalendarEvents)
+        .catch(() => { });
     }
-  };
+  }, [subMode, calendarConfidenceFilter]);
 
-  const handleUpdateCanonical = async () => {
-    setIsUpdatingCanonical(true);
-    showToast("Atualizando Base Canônica (mainstream.db) com badges e metadados...", "info");
-    try {
-      const res = await api.explore.updateMainstream("delta", 25);
-      showToast(
-        `Base Canônica atualizada! ${res.badges_synced} badges EZTV e ${res.titles_hydrated} títulos hidratados.`,
-        "success"
-      );
-      loadStats();
-    } catch {
-      showToast("Falha ao atualizar a Base Canônica (mainstream.db)", "error");
-    } finally {
-      setIsUpdatingCanonical(false);
-    }
-  };
+  const appliedFiltersCount = countActiveFilters(filters);
 
-  const convertCatalogToUnified = (cat: CatalogShow): UnifiedShow => {
-    // Generate deterministic numeric id from imdb numbers for UI keys
-    const numericPart = parseInt(cat.imdb_id.replace(/\D/g, ""), 10) || 1;
-    return {
-      id: numericPart,
-      imdb_id: cat.imdb_id,
-      title: cat.title,
-      overview: cat.overview,
-      poster_url: cat.poster_url || undefined,
-      backdrop_url: cat.backdrop_url || undefined,
-      rating: cat.rating,
-      genres: cat.genres ? cat.genres.split(",").map((g) => g.trim()) : [],
-      first_air_date: cat.first_air_date || undefined,
-      status: cat.status || undefined,
-      network: cat.network || undefined,
-      streaming_providers: cat.streaming_providers || (cat.network ? [cat.network] : []),
-      eztv_available: true,
-      source_provider: "eztv-catalog",
+  const convertWorkToUnified = useCallback(
+    (w: MediaWorkSummary): UnifiedShow => ({
+      id: w.id,
+      tmdb_id: w.tmdb_id || undefined,
+      tvmaze_id: w.tvmaze_id || undefined,
+      imdb_id: w.imdb_id || undefined,
+      title: w.title,
+      original_title: w.original_title || undefined,
+      overview: w.overview,
+      poster_url: w.poster_url || undefined,
+      backdrop_url: w.backdrop_url || undefined,
+      rating: w.canonical_rating,
+      vote_count: w.vote_count,
+      genres: w.genres,
+      first_air_date: w.release_date || undefined,
+      runtime_minutes: w.runtime_minutes,
+      origin_country: w.origin_country,
+      original_language: w.original_language,
+      directors: w.directors,
+      top_cast: w.top_cast,
+      work_type: w.work_type,
+      status: w.status,
+      network: w.network_or_studio || undefined,
+      streaming_providers: w.streaming_providers || [],
+      eztv_available: w.eztv_available,
+      eztv_show_id: w.eztv_show_id || undefined,
+      has_media: Boolean(w.has_media ?? w.eztv_available),
+      media_sources: w.media_sources || (w.eztv_available ? ["eztv"] : []),
+      sources_count: w.sources_count ?? (w.eztv_available ? 1 : 0),
+      source_provider: w.rating_source || "imdb",
       seasons: [],
-    };
+    }),
+    []
+  );
+
+  const handleOpenDossier = (workId: number | string, fallbackTitle?: string) => {
+    const rawStr = String(workId);
+    const isImdb = rawStr.toLowerCase().startsWith("tt");
+    onOpenDetails({
+      id: isImdb ? parseInt(rawStr.replace(/\D/g, ""), 10) || 1 : Number(workId),
+      imdb_id: isImdb ? rawStr : undefined,
+      title: fallbackTitle || rawStr,
+      overview: "",
+      rating: 0,
+      genres: [],
+      source_provider: "imdb",
+      seasons: [],
+    });
   };
+
+  const handleResetFilters = () => {
+    onGlobalSearchChange("");
+    setDebouncedQueryText("");
+    setDraft(INITIAL_FILTERS);
+    onFiltersChange(INITIAL_FILTERS);
+    showToast("Todos os filtros foram limpos e restaurados", "info");
+  };
+
+  const handlePinShortcut = async () => {
+    const activeCount = countActiveFilters(draft);
+    if (activeCount === 0) {
+      showToast("Selecione ao menos um filtro antes de fixar como atalho.", "info");
+      return;
+    }
+    const defaultLabel =
+      draft.genresAny[0] ||
+      draft.selectedTypes.map((t) => WORK_TYPE_LABELS[t] || t).join(" / ") ||
+      (draft.yearFrom ? `Desde ${draft.yearFrom}` : "Meu Filtro");
+    const label = window.prompt("Nome curto do atalho na Vitrine Descobrir:", defaultLabel);
+    if (!label || !label.trim()) return;
+
+    const newShortcut = {
+      id: `custom_${Date.now().toString(36)}`,
+      label: label.trim().slice(0, 32),
+      filters: { ...draft },
+      pinned: true,
+    };
+    await updatePreferences({
+      custom_shortcuts: [...(preferences.custom_shortcuts || []), newShortcut],
+    });
+    showToast(`Atalho "${newShortcut.label}" fixado na Vitrine!`, "success");
+  };
+
+  const handleCycleGenre = (genreName: string) => {
+    setDraft((prev) => {
+      if (prev.genresAny.includes(genreName)) {
+        return {
+          ...prev,
+          genresAny: prev.genresAny.filter((g) => g !== genreName),
+          genresAll: [...prev.genresAll, genreName],
+        };
+      }
+      if (prev.genresAll.includes(genreName)) {
+        return {
+          ...prev,
+          genresAll: prev.genresAll.filter((g) => g !== genreName),
+          genresNot: [...prev.genresNot, genreName],
+        };
+      }
+      if (prev.genresNot.includes(genreName)) {
+        return { ...prev, genresNot: prev.genresNot.filter((g) => g !== genreName) };
+      }
+      return { ...prev, genresAny: [...prev.genresAny, genreName] };
+    });
+  };
+
+  const genreCountMap = new Map<string, number>();
+  for (const fg of facets?.genres ?? []) {
+    genreCountMap.set(normalizeLookupKey(fg.key), fg.count);
+  }
+  const getGenreCount = (g: string): number =>
+    facets?.genres.find((fg) => fg.key === g)?.count ??
+    genreCountMap.get(normalizeLookupKey(g)) ??
+    0;
+
+  const allMergedGenres = Array.from(
+    new Set([...(facets?.genres.map((fg) => fg.key) ?? []), ...ALL_CANONICAL_GENRES_FALLBACK])
+  ).sort((a, b) => getGenreCount(b) - getGenreCount(a));
+  const availableGenres = preferences.show_all_genres
+    ? allMergedGenres
+    : allMergedGenres.slice(0, 10);
+
+  const providerCountMap = new Map<string, number>();
+  for (const fp of facets?.streaming_providers ?? []) {
+    providerCountMap.set(normalizeLookupKey(fp.key), fp.count);
+  }
+  const getProviderCount = (p: string): number =>
+    facets?.streaming_providers.find((fp) => fp.key === p)?.count ??
+    providerCountMap.get(normalizeLookupKey(p)) ??
+    0;
+
+  const allMergedProviders = Array.from(
+    new Set([
+      ...(facets?.streaming_providers.map((fp) => fp.key) ?? []),
+      ...ALL_CANONICAL_PROVIDERS_FALLBACK,
+    ])
+  ).sort((a, b) => getProviderCount(b) - getProviderCount(a));
+  const availableProviders = showAllProviders
+    ? allMergedProviders
+    : allMergedProviders.slice(0, 12);
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-24 pb-16">
-      {/* Title & Stats Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-8">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-24 pb-16 space-y-6">
+      {/* Header & Perspective Switcher */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-white/10 pb-5">
         <div>
-          <div className="flex items-center gap-3">
-            <h1 className="text-3xl font-extrabold text-white flex items-center gap-2">
-              <Zap className="w-8 h-8 text-yellow-400 fill-yellow-400/20" />
-              Catálogo Físico EZTV
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Filter className="w-7 h-7 text-amber-400" />
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
+              Catálogo Completo
             </h1>
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-brand-red/20 text-brand-red border border-brand-red/30">
-              P2P Garantido
+            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-black bg-brand-red/20 text-brand-red border border-brand-red/30">
+              {totalWorks.toLocaleString("pt-BR")} OBRAS
             </span>
           </div>
-          <p className="text-sm text-slate-400 mt-1">
-            Séries indexadas diretamente da rede de distribuição com links e sementes ativas garantidas
+          <p className="text-sm text-slate-300 mt-1">
+            Busca FTS5 PT-BR / EN-US com SQL Pushdown, filtros booleanos e multi-provedor
           </p>
         </div>
 
-        {/* Sync Button & Stats */}
-        <div className="flex flex-wrap items-center gap-3">
-          {stats && (
-            <div className="hidden sm:flex items-center gap-2 text-xs bg-surface border border-white/10 rounded-xl px-3 py-2 text-slate-300">
-              <span className="font-bold text-white">{stats.total_shows}</span> séries |
-              <span className="font-bold text-cyan-400">
-                {stats.total_episodes ?? stats.total_releases}
-              </span>{" "}
-              episódios |
-              <span className="text-yellow-400 font-bold">{stats.max_seeds_in_catalog}</span> max seeds
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 bg-surface-elevated p-1 rounded-2xl border border-white/10">
+            <button
+              type="button"
+              onClick={() => setSubMode("filters")}
+              className={`min-h-[40px] flex items-center gap-1.5 px-3.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${subMode === "filters"
+                ? "bg-brand-red text-white shadow-cinema-glow"
+                : "text-slate-300 hover:text-white"
+                }`}
+            >
+              <Filter className="w-3.5 h-3.5" />
+              Catálogo ({totalWorks.toLocaleString("pt-BR")})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubMode("people")}
+              className={`min-h-[40px] flex items-center gap-1.5 px-3.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${subMode === "people"
+                ? "bg-brand-red text-white shadow-cinema-glow"
+                : "text-slate-300 hover:text-white"
+                }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              Pessoas
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubMode("calendar")}
+              className={`min-h-[40px] flex items-center gap-1.5 px-3.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${subMode === "calendar"
+                ? "bg-brand-red text-white shadow-cinema-glow"
+                : "text-slate-300 hover:text-white"
+                }`}
+            >
+              <Calendar className="w-3.5 h-3.5" />
+              Agenda
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onNavigateTab("config")}
+            className="min-h-[40px] flex items-center gap-1.5 px-3.5 rounded-xl bg-surface-elevated hover:bg-white/10 border border-white/15 text-xs font-bold text-slate-200 cursor-pointer"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 text-sky-400" />
+            Status &amp; Config
+          </button>
+        </div>
+      </div>
+
+      {subMode === "filters" && (
+        <div className="space-y-5">
+          {/* Filter Accordion Header */}
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl bg-surface-elevated border border-white/10">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                aria-expanded={panelOpen}
+                onClick={() => setPanelOpen((v) => !v)}
+                className="min-h-[40px] flex items-center gap-2 px-4 rounded-xl bg-canvas hover:bg-white/10 border border-white/15 text-xs font-extrabold text-white cursor-pointer"
+              >
+                <Filter className="w-4 h-4 text-brand-red" />
+                <span>Filtros Avançados &amp; Booleanos</span>
+                {appliedFiltersCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-brand-red text-white">
+                    {appliedFiltersCount}
+                  </span>
+                )}
+                {panelOpen ? (
+                  <ChevronUp className="w-4 h-4 text-slate-300" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-slate-300" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePinShortcut}
+                title="Salvar os filtros atuais como um Atalho na Vitrine Descobrir"
+                className="min-h-[40px] flex items-center gap-1.5 px-3.5 rounded-xl text-xs font-bold text-purple-200 bg-purple-950/50 hover:bg-purple-900/50 border border-purple-500/40 cursor-pointer"
+              >
+                <Pin className="w-3.5 h-3.5" />
+                Fixar como Atalho
+              </button>
+
+              {(appliedFiltersCount > 0 || globalSearchQuery.trim()) && (
+                <button
+                  type="button"
+                  onClick={handleResetFilters}
+                  className="min-h-[40px] flex items-center gap-1.5 px-3.5 rounded-xl text-xs font-bold text-brand-red bg-brand-red/10 hover:bg-brand-red/20 border border-brand-red/40 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Limpar Filtros
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label htmlFor="catalog-sort-select" className="text-xs font-bold text-slate-300">
+                Ordenar:
+              </label>
+              <select
+                id="catalog-sort-select"
+                value={draft.sortBy}
+                onChange={(e) => {
+                  const nextSort = e.target.value;
+                  const next = { ...draft, sortBy: nextSort };
+                  setDraft(next);
+                  onFiltersChange(next);
+                }}
+                className="min-h-[40px] bg-canvas border border-white/15 rounded-xl px-3 text-xs font-semibold text-white"
+              >
+                <option value="rating">Relevância &amp; Avaliação</option>
+                <option value="relevance">Correspondência Exata</option>
+                <option value="popularity">Popularidade / Votos</option>
+                <option value="year_desc">Mais Recentes</option>
+                <option value="year_asc">Mais Antigos</option>
+                <option value="runtime">Maior Duração</option>
+                <option value="title">Alfabética (A-Z)</option>
+              </select>
+            </div>
+          </div>
+
+          {panelOpen && (
+            <div className="p-5 rounded-2xl bg-surface-elevated/95 border border-white/15 shadow-2xl space-y-5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label
+                    htmlFor="catalog-query-input"
+                    className="block text-[11px] font-bold uppercase tracking-wider text-slate-300 mb-1"
+                  >
+                    Pesquisa Livre (PT-BR / EN)
+                  </label>
+                  <input
+                    id="catalog-query-input"
+                    type="text"
+                    value={globalSearchQuery}
+                    onChange={(e) => onGlobalSearchChange(e.target.value)}
+                    placeholder="Título, tema, franquia..."
+                    className="w-full min-h-[42px] bg-canvas border border-white/15 rounded-xl px-3 text-xs text-white placeholder-slate-400"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="catalog-person-input"
+                    className="block text-[11px] font-bold uppercase tracking-wider text-slate-300 mb-1"
+                  >
+                    Pessoa (Ator, Diretor, Criador)
+                  </label>
+                  <input
+                    id="catalog-person-input"
+                    type="text"
+                    value={draft.personFilter}
+                    onChange={(e) => setDraft((p) => ({ ...p, personFilter: e.target.value }))}
+                    placeholder="Ex: Christopher Nolan..."
+                    className="w-full min-h-[42px] bg-canvas border border-white/15 rounded-xl px-3 text-xs text-white placeholder-slate-400"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="catalog-role-select"
+                    className="block text-[11px] font-bold uppercase tracking-wider text-slate-300 mb-1"
+                  >
+                    Função na Obra
+                  </label>
+                  <select
+                    id="catalog-role-select"
+                    value={draft.roleFilter}
+                    onChange={(e) => setDraft((p) => ({ ...p, roleFilter: e.target.value }))}
+                    className="w-full min-h-[42px] bg-canvas border border-white/15 rounded-xl px-3 text-xs text-white"
+                  >
+                    <option value="">Qualquer função</option>
+                    <option value="director">Diretor(a)</option>
+                    <option value="creator">Criador(a)</option>
+                    <option value="actor">Ator / Atriz</option>
+                    <option value="writer">Roteirista</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-white/10 space-y-2">
+                <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                  Fontes de Dados &amp; Provedores
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {dataSourceOptions.map((src) => {
+                    const active = draft.selectedSources.includes(src.key);
+                    const count = facets?.data_sources?.find((ds) => ds.key === src.key)?.count ?? 0;
+                    return (
+                      <button
+                        key={src.key}
+                        type="button"
+                        onClick={() =>
+                          setDraft((p) => ({
+                            ...p,
+                            selectedSources: active
+                              ? p.selectedSources.filter((s) => s !== src.key)
+                              : [...p.selectedSources, src.key],
+                          }))
+                        }
+                        className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 border cursor-pointer ${active
+                          ? `${src.accent} ring-1 ring-white/40`
+                          : "bg-canvas text-slate-200 border-white/15 hover:border-white/30"
+                          }`}
+                      >
+                        <Database className="w-3 h-3 shrink-0" />
+                        <span>{src.label}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-black/30 text-[10px] font-mono">
+                          {formatFacetCount(count)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-white/10 flex flex-col xl:flex-row xl:items-end justify-between gap-4">
+                <div className="space-y-1.5">
+                  <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                    Formato Audiovisual
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {Object.entries(WORK_TYPE_LABELS).map(([key, label]) => {
+                      const active = draft.selectedTypes.includes(key);
+                      const count = facets?.work_types.find((f) => f.key === key)?.count ?? 0;
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() =>
+                            setDraft((p) => ({
+                              ...p,
+                              selectedTypes: active
+                                ? p.selectedTypes.filter((t) => t !== key)
+                                : [...p.selectedTypes, key],
+                            }))
+                          }
+                          className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 border cursor-pointer ${active
+                            ? "bg-brand-red text-white border-brand-red"
+                            : "bg-canvas text-slate-200 border-white/15 hover:border-white/30"
+                            }`}
+                        >
+                          <span>{label}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-black/30 text-[10px] font-mono">
+                            {formatFacetCount(count)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 shrink-0">
+                  <div>
+                    <label htmlFor="catalog-status" className="block text-[10px] font-bold uppercase text-slate-300 mb-1">
+                      Status
+                    </label>
+                    <select
+                      id="catalog-status"
+                      value={draft.selectedStatus}
+                      onChange={(e) => setDraft((p) => ({ ...p, selectedStatus: e.target.value }))}
+                      className="bg-canvas border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                    >
+                      {STATUS_OPTIONS.map((opt) => (
+                        <option key={opt.key || "all"} value={opt.key}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="catalog-yr-from" className="block text-[10px] font-bold uppercase text-slate-300 mb-1">
+                      Ano Início
+                    </label>
+                    <input
+                      id="catalog-yr-from"
+                      type="number"
+                      placeholder="1970"
+                      value={draft.yearFrom}
+                      onChange={(e) => setDraft((p) => ({ ...p, yearFrom: e.target.value }))}
+                      className="w-20 bg-canvas border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="catalog-yr-to" className="block text-[10px] font-bold uppercase text-slate-300 mb-1">
+                      Ano Fim
+                    </label>
+                    <input
+                      id="catalog-yr-to"
+                      type="number"
+                      placeholder="2026"
+                      value={draft.yearTo}
+                      onChange={(e) => setDraft((p) => ({ ...p, yearTo: e.target.value }))}
+                      className="w-20 bg-canvas border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="catalog-rating" className="block text-[10px] font-bold uppercase text-slate-300 mb-1">
+                      Nota Mín: {draft.minRating > 0 ? draft.minRating.toFixed(1) : "Todas"}
+                    </label>
+                    <input
+                      id="catalog-rating"
+                      type="range"
+                      min="0"
+                      max="9"
+                      step="0.5"
+                      value={draft.minRating}
+                      onChange={(e) =>
+                        setDraft((p) => ({ ...p, minRating: parseFloat(e.target.value) }))
+                      }
+                      className="w-28 accent-brand-red cursor-pointer"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-white/10 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                    Gêneros Combináveis (1x = OR • 2x = AND • 3x = NOT)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updatePreferences({ show_all_genres: !preferences.show_all_genres })
+                    }
+                    className="text-xs font-bold text-sky-300 hover:text-white underline underline-offset-2 cursor-pointer"
+                  >
+                    {preferences.show_all_genres
+                      ? "Mostrar Top 10"
+                      : `Ver todas as ${allMergedGenres.length} categorias`}
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {availableGenres.map((g) => {
+                    const isOr = draft.genresAny.includes(g);
+                    const isAnd = draft.genresAll.includes(g);
+                    const isNot = draft.genresNot.includes(g);
+                    const count = getGenreCount(g);
+                    let btnStyle = "bg-canvas text-slate-200 border-white/15 hover:border-white/30";
+                    let prefix = "";
+                    if (isOr) {
+                      btnStyle = "bg-brand-red/20 text-brand-red border-brand-red font-extrabold";
+                      prefix = "OR: ";
+                    } else if (isAnd) {
+                      btnStyle = "bg-emerald-500/20 text-emerald-300 border-emerald-500 font-extrabold";
+                      prefix = "AND: ";
+                    } else if (isNot) {
+                      btnStyle = "bg-rose-950/60 text-rose-300 border-rose-500/40 line-through";
+                      prefix = "NOT: ";
+                    }
+                    return (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => handleCycleGenre(g)}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs border flex items-center gap-1.5 cursor-pointer ${btnStyle}`}
+                      >
+                        <span>
+                          {prefix}
+                          {g}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-black/30 text-[10px] font-mono">
+                          {formatFacetCount(count)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-white/10 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                    Streaming &amp; Redes ({allMergedProviders.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllProviders((p) => !p)}
+                    className="text-xs font-bold text-sky-300 hover:text-white underline underline-offset-2 cursor-pointer"
+                  >
+                    {showAllProviders
+                      ? "Mostrar principais (12)"
+                      : `Ver todos (${allMergedProviders.length})`}
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {availableProviders.map((prov) => {
+                    const active = draft.selectedProviders.includes(prov);
+                    const count = getProviderCount(prov);
+                    return (
+                      <button
+                        key={prov}
+                        type="button"
+                        onClick={() =>
+                          setDraft((p) => ({
+                            ...p,
+                            selectedProviders: active
+                              ? p.selectedProviders.filter((x) => x !== prov)
+                              : [...p.selectedProviders, prov],
+                          }))
+                        }
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border flex items-center gap-1.5 cursor-pointer ${active
+                          ? "bg-white text-black border-white"
+                          : "bg-canvas text-slate-200 border-white/15 hover:border-white/30"
+                          }`}
+                      >
+                        <Tv className="w-3 h-3 shrink-0" />
+                        <span>{prov}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-black/20 text-[10px] font-mono">
+                          {formatFacetCount(count)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-white/10">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer min-h-[40px]">
+                      <input
+                        type="checkbox"
+                        checked={draft.excludeWatched}
+                        onChange={(e) =>
+                          setDraft((p) => ({ ...p, excludeWatched: e.target.checked }))
+                        }
+                        className="accent-brand-red"
+                      />
+                      Ocultar assistidos
+                    </label>
+                    <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer min-h-[40px]">
+                      <input
+                        type="checkbox"
+                        checked={draft.onlyWithP2P}
+                        onChange={(e) =>
+                          setDraft((p) => ({ ...p, onlyWithP2P: e.target.checked }))
+                        }
+                        className="accent-brand-red"
+                      />
+                      Com Seeds P2P
+                    </label>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleResetFilters}
+                      className="min-h-[40px] flex items-center gap-1.5 px-4 rounded-xl bg-canvas hover:bg-white/10 border border-white/15 text-xs font-bold text-slate-200 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 text-brand-red" />
+                      Resetar
+                    </button>
+                    {!preferences.auto_apply_filters && (
+                      <button
+                        type="button"
+                        onClick={() => onFiltersChange(draft)}
+                        className={`min-h-[40px] flex items-center gap-2 px-5 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${hasPendingDraftChanges
+                          ? "bg-brand-red hover:bg-brand-redHover text-white shadow-cinema-glow"
+                          : "bg-emerald-600 hover:bg-emerald-500 text-white"
+                          }`}
+                      >
+                        <Filter className="w-3.5 h-3.5" />
+                        {hasPendingDraftChanges ? "Aplicar Filtros *" : "Aplicar Filtros"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
             </div>
           )}
 
-          <div className="flex items-center gap-1.5 bg-surface border border-white/10 rounded-xl p-1 text-xs">
-            <select
-              value={syncBatchPages}
-              onChange={(e) => setSyncBatchPages(Number(e.target.value))}
-              disabled={isSyncing}
-              className="bg-transparent text-slate-300 font-bold px-2 py-1 focus:outline-none cursor-pointer"
-            >
-              <option value={5} className="bg-surface text-white">5 pgs (~500)</option>
-              <option value={15} className="bg-surface text-white">15 pgs (~1.500)</option>
-              <option value={30} className="bg-surface text-white">30 pgs (~3.000)</option>
-              <option value={50} className="bg-surface text-white">50 pgs (~5.000)</option>
-            </select>
-            <button
-              onClick={handleSync}
-              disabled={isSyncing}
-              title="Sincronizar Base de Recursos Externos (sources.db)"
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 text-white font-bold transition-all cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? "animate-spin" : ""}`} />
-              {isSyncing ? "Sincronizando..." : "Atualizar Recursos"}
-            </button>
-          </div>
-
-          <button
-            onClick={handleUpdateCanonical}
-            disabled={isUpdatingCanonical}
-            title="Atualizar Base Canônica (mainstream.db) com badges EZTV e metadados incrementais"
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-brand-red/20 border border-brand-red/40 hover:bg-brand-red hover:text-white text-brand-red text-xs font-bold transition-all cursor-pointer"
-          >
-            <Database className={`w-3.5 h-3.5 ${isUpdatingCanonical ? "animate-spin" : ""}`} />
-            {isUpdatingCanonical ? "Atualizando..." : "Atualizar Canônica"}
-          </button>
-
-          <button
-            onClick={handleEnrichPending}
-            disabled={isEnriching}
-            title="Buscar capas e sinopses para séries pendentes"
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-surface border border-white/15 hover:border-white/30 text-slate-200 text-xs font-semibold transition-all cursor-pointer"
-          >
-            <Sparkles className={`w-3.5 h-3.5 text-yellow-400 ${isEnriching ? "animate-spin" : ""}`} />
-            {isEnriching ? "Enriquecendo..." : "Enriquecer Capas"}
-          </button>
-        </div>
-      </div>
-
-      {/* Control Bar: Search & Filters */}
-      <div className="bg-surface rounded-2xl border border-white/5 p-4 mb-8 space-y-4">
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          {/* Search Input */}
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-            <input
-              type="text"
-              placeholder="Filtrar por título ou IMDB ID (ex: tt0944947)..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full bg-surface-elevated border border-white/10 rounded-xl pl-9 pr-3 py-2 text-sm text-white placeholder-slate-400 focus:outline-none focus:border-brand-red"
-            />
-          </div>
-
-          {/* Sort By Dropdown */}
-          <div className="flex items-center gap-2">
-            <Filter className="w-4 h-4 text-slate-400 shrink-0" />
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value)}
-              className="w-full bg-surface-elevated border border-white/10 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-brand-red cursor-pointer"
-            >
-              <option value="seeds">Mais Semeados (Seeds)</option>
-              <option value="date">Lançamentos Recentes</option>
-              <option value="torrents">Mais Torrents Indexados</option>
-              <option value="rating">Melhor Avaliados</option>
-            </select>
-          </div>
-
-          {/* Min Seeds Filter Buttons */}
-          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-            {[0, 50, 200, 500].map((seedsVal) => (
-              <button
-                key={seedsVal}
-                onClick={() => setMinSeeds(seedsVal)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-all ${
-                  minSeeds === seedsVal
-                    ? "bg-brand-red text-white"
-                    : "bg-surface-elevated text-slate-400 hover:text-white hover:bg-white/10"
-                }`}
-              >
-                {seedsVal === 0 ? "Todas Seeds" : `+${seedsVal} seeds`}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Dynamic Genre Pills Bar */}
-        {genres.length > 0 && (
-          <div className="pt-3 border-t border-white/5 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1">
-            <button
-              onClick={() => setSelectedGenre("ALL")}
-              className={`flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
-                selectedGenre === "ALL"
-                  ? "bg-white text-black shadow-md font-extrabold"
-                  : "bg-white/5 text-slate-400 hover:text-white hover:bg-white/10"
-              }`}
-            >
-              <Layers className="w-3 h-3" />
-              Todos ({totalShows || stats?.total_shows || 0})
-            </button>
-            {genres.map((g) => (
-              <button
-                key={g.genre}
-                onClick={() => setSelectedGenre(g.genre)}
-                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap ${
-                  selectedGenre === g.genre
-                    ? "bg-brand-red text-white shadow-cinema-glow font-bold"
-                    : "bg-surface-elevated/80 border border-white/5 text-slate-400 hover:text-white hover:bg-white/10"
-                }`}
-              >
-                {g.genre} <span className="text-[10px] opacity-70">({g.count})</span>
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Shows Header Info */}
-      <div className="flex items-center justify-between mb-4 px-1 text-xs text-slate-400">
-        <span>
-          Mostrando <strong className="text-white">{shows.length}</strong> de{" "}
-          <strong className="text-white">{totalShows}</strong> títulos no acervo
-          {selectedGenre !== "ALL" && (
-            <span className="text-brand-red font-bold"> em {selectedGenre}</span>
+          {isRefetching && (
+            <div className="w-full h-1 bg-surface-elevated overflow-hidden rounded-full" aria-hidden="true">
+              <div className="h-full w-1/3 bg-brand-red animate-pulse rounded-full" />
+            </div>
           )}
-        </span>
-      </div>
 
-      {/* Shows Grid */}
-      {loading ? (
-        <div className="py-20 text-center text-slate-500 animate-pulse space-y-2">
-          <Flame className="w-8 h-8 mx-auto text-brand-red animate-bounce" />
-          <p className="text-sm">Carregando catálogo P2P da EZTV...</p>
-        </div>
-      ) : shows.length === 0 ? (
-        <div className="py-24 text-center rounded-2xl border border-dashed border-white/10 bg-surface/40 p-8 space-y-3">
-          <Film className="w-12 h-12 mx-auto text-slate-600" />
-          <h3 className="text-lg font-bold text-slate-300">Nenhum título encontrado no catálogo</h3>
-          <p className="text-sm text-slate-500 max-w-sm mx-auto">
-            Clique no botão &quot;Sincronizar EZTV&quot; acima para ingerir e enriquecer as releases mais recentes!
-          </p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-6">
-          {shows.map((show) => {
-            const unified = convertCatalogToUnified(show);
-
-            return (
-              <div
-                key={`${show.eztv_show_id ?? show.imdb_id}`}
-                onClick={() => onOpenDetails(unified)}
-                className="group relative flex flex-col rounded-xl overflow-hidden bg-surface border border-white/5 hover:border-white/15 cursor-pointer transition-all duration-300 hover:scale-[1.03] hover:z-20 shadow-xl"
-              >
-                {/* Poster Container */}
-                <div className="relative aspect-[2/3] w-full bg-surface-elevated overflow-hidden">
-                  {show.poster_url ? (
-                    <img
-                      src={show.poster_url}
-                      alt={show.title}
-                      loading="lazy"
-                      className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                    />
-                  ) : (
-                    <div className="w-full h-full flex flex-col items-center justify-center p-3 text-center bg-gradient-to-br from-surface-elevated to-surface">
-                      <Film className="w-8 h-8 text-slate-600 mb-1" />
-                      <span className="text-xs text-slate-400 font-bold line-clamp-2">{show.title}</span>
-                    </div>
-                  )}
-
-                  {/* Top-left: EZTV Badge + Seeds Pill */}
-                  <div className="absolute top-2 left-2 flex items-center gap-1.5 z-10">
-                    <EztvBadge compact />
-                    {show.max_seeds > 0 && (
-                      <div className="flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/80 backdrop-blur-md text-emerald-400 text-[10px] font-extrabold border border-emerald-500/30">
-                        <Users className="w-2.5 h-2.5 text-emerald-400" />
-                        {show.max_seeds}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Rating Badge */}
-                  {show.rating > 0 && (
-                    <div className="absolute top-2 right-2 flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/80 backdrop-blur-md text-yellow-400 text-xs font-bold border border-yellow-500/20">
-                      <Star className="w-3 h-3 fill-yellow-400" />
-                      {show.rating.toFixed(1)}
-                    </div>
-                  )}
-
-                  <div className="absolute inset-0 bg-gradient-to-t from-canvas via-transparent to-transparent opacity-80 group-hover:opacity-90 transition-opacity" />
-
-                  {/* Bottom overlay with permanent badges and torrent action */}
-                  <div className="absolute inset-x-0 bottom-0 p-3">
-                    {(show.status || show.network || (show.streaming_providers && show.streaming_providers.length > 0)) && (
-                      <div className="flex flex-wrap items-center gap-1 mb-1.5">
-                        <StatusBadge status={show.status} compact />
-                        <ProviderBadge
-                          provider={show.streaming_providers?.[0] || show.network}
-                          compact
-                        />
-                      </div>
-                    )}
-                    <h3 className="text-sm font-bold text-white line-clamp-1 group-hover:text-cyan-300 transition-colors">
-                      {show.title}
-                    </h3>
-                    <div className="flex items-center justify-between mt-1 text-[11px] text-slate-400">
-                      <span className="font-semibold text-slate-300">
-                        {show.episodes_count && show.episodes_count > 0
-                          ? `${show.episodes_count} eps`
-                          : `${show.total_torrents} ${show.total_torrents === 1 ? "release" : "releases"}`}
-                      </span>
-                      {show.latest_season > 0 && (
-                        <span className="font-mono text-cyan-300">
-                          S{show.latest_season.toString().padStart(2, "0")}E
-                          {show.latest_episode.toString().padStart(2, "0")}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Card Action footer */}
-                <div className="p-2 bg-surface-elevated/40 border-t border-white/5 flex items-center justify-between gap-2">
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOpenTorrents(unified);
-                    }}
-                    className="flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-brand-red/20 text-brand-red hover:bg-brand-red hover:text-white transition-all text-xs font-bold"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    Magnets ({show.total_torrents})
-                  </button>
-
-                  {onSaveToLibrary && (
-                    <button
-                      title={savedShowIds.has(unified.id) ? "Salva na Biblioteca" : "Adicionar à Minha Lista"}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSaveToLibrary(unified);
-                      }}
-                      className={`p-1.5 rounded-lg border transition-colors ${
-                        savedShowIds.has(unified.id)
-                          ? "bg-emerald-900/80 border-emerald-500 text-emerald-300"
-                          : "bg-surface-elevated border-white/20 text-slate-300 hover:text-white"
-                      }`}
-                    >
-                      {savedShowIds.has(unified.id) ? (
-                        <Check className="w-3.5 h-3.5" />
-                      ) : (
-                        <Bookmark className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  )}
-                </div>
+          <div aria-busy={isRefetching}>
+            {initialLoading && works.length === 0 ? (
+              <div className="py-16 text-center text-slate-300 animate-pulse">
+                Consultando catálogo canônico...
               </div>
-            );
-          })}
+            ) : works.length === 0 ? (
+              <div className="py-16 text-center rounded-2xl border border-dashed border-white/15 bg-surface/50 p-8 space-y-3">
+                <Compass className="w-12 h-12 mx-auto text-slate-400" />
+                <h3 className="text-lg font-bold text-white">
+                  Nenhuma obra corresponde aos filtros atuais
+                </h3>
+                <button
+                  type="button"
+                  onClick={handleResetFilters}
+                  className="min-h-[40px] px-5 rounded-xl text-xs font-bold bg-brand-red text-white cursor-pointer"
+                >
+                  Restaurar Filtros
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
+                {works.map((w) => {
+                  const unified = convertWorkToUnified(w);
+                  const isSaved =
+                    savedShowIds.has(unified.id) ||
+                    (w.tmdb_id ? savedShowIds.has(w.tmdb_id) : false);
+                  return (
+                    <ShowCard
+                      key={w.imdb_id || w.id}
+                      show={unified}
+                      fluidWidth
+                      workTypeLabel={WORK_TYPE_LABELS[w.work_type] || w.work_type}
+                      runtimeMinutes={w.runtime_minutes}
+                      originCountry={w.origin_country}
+                      directors={w.directors}
+                      onOpenDetails={onOpenDetails}
+                      onOpenTorrents={onOpenTorrents}
+                      onSaveToLibrary={onSaveToLibrary}
+                      onAddToCollection={() => onNavigateTab("collections")}
+                      onFilterProvider={(prov) => {
+                        const next = {
+                          ...filters,
+                          selectedProviders: filters.selectedProviders.includes(prov)
+                            ? filters.selectedProviders
+                            : [...filters.selectedProviders, prov],
+                        };
+                        setDraft(next);
+                        onFiltersChange(next);
+                      }}
+                      onFilterHasMedia={() => {
+                        const next = {
+                          ...filters,
+                          selectedSources: filters.selectedSources.includes("media")
+                            ? filters.selectedSources
+                            : [...filters.selectedSources, "media"],
+                        };
+                        setDraft(next);
+                        onFiltersChange(next);
+                      }}
+                      isSaved={isSaved}
+                    />
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {subMode === "people" && (
+        <div className="space-y-8">
+          <div className="p-5 rounded-2xl bg-surface-elevated border border-white/10 shadow-xl space-y-4">
+            <div className="flex items-center gap-2">
+              <GitMerge className="w-5 h-5 text-brand-red" />
+              <h2 className="text-base font-bold text-white">
+                Descoberta Relacional: Obras Compartilhadas
+              </h2>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!collabA.trim() || !collabB.trim()) return;
+                try {
+                  setCollabResult(await api.explore.getCollaborations(collabA.trim(), collabB.trim()));
+                } catch {
+                  showToast("Erro ao buscar colaborações", "error");
+                }
+              }}
+              className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3"
+            >
+              <div className="flex-1">
+                <label htmlFor="collab-a" className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+                  Profissional A
+                </label>
+                <input
+                  id="collab-a"
+                  type="text"
+                  value={collabA}
+                  onChange={(e) => setCollabA(e.target.value)}
+                  className="w-full min-h-[42px] bg-canvas border border-white/15 rounded-xl px-3 text-xs text-white"
+                />
+              </div>
+              <div className="flex-1">
+                <label htmlFor="collab-b" className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+                  Profissional B
+                </label>
+                <input
+                  id="collab-b"
+                  type="text"
+                  value={collabB}
+                  onChange={(e) => setCollabB(e.target.value)}
+                  className="w-full min-h-[42px] bg-canvas border border-white/15 rounded-xl px-3 text-xs text-white"
+                />
+              </div>
+              <button
+                type="submit"
+                className="min-h-[42px] px-5 rounded-xl text-xs font-bold bg-brand-red text-white hover:bg-brand-redHover cursor-pointer"
+              >
+                Cruzar Filmografias
+              </button>
+            </form>
+
+            {collabResult && (
+              <div className="pt-3 border-t border-white/10 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                {collabResult.shared_works.map((sw) => (
+                  <button
+                    type="button"
+                    key={sw.id}
+                    onClick={() => handleOpenDossier(sw.id)}
+                    className="text-left p-3 rounded-xl bg-canvas border border-white/10 hover:border-brand-red flex items-center justify-between cursor-pointer"
+                  >
+                    <div>
+                      <h4 className="text-xs font-bold text-white">{sw.title}</h4>
+                      <p className="text-[11px] text-slate-300">
+                        {sw.release_year} • {WORK_TYPE_LABELS[sw.work_type] || sw.work_type}
+                      </p>
+                    </div>
+                    {sw.canonical_rating > 0 && (
+                      <span className="text-xs font-bold text-yellow-300 flex items-center gap-1">
+                        <Star className="w-3 h-3 fill-yellow-400" />
+                        {sw.canonical_rating.toFixed(1)}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="space-y-2 max-h-[550px] overflow-y-auto pr-1">
+              {peopleList.map((p) => (
+                <button
+                  type="button"
+                  key={p.id}
+                  onClick={() => api.explore.getPersonDossier(p.id).then(setSelectedPerson)}
+                  className={`w-full min-h-[42px] text-left p-3 rounded-xl border flex items-center justify-between cursor-pointer ${selectedPerson?.id === p.id
+                    ? "bg-brand-red/15 border-brand-red text-white"
+                    : "bg-surface border-white/10 hover:border-white/25 text-slate-200"
+                    }`}
+                >
+                  <div>
+                    <div className="text-sm font-bold">{p.name}</div>
+                    <div className="text-[11px] text-slate-300">
+                      {p.known_for_department} • {p.works_count} obras
+                    </div>
+                  </div>
+                  <div className="text-xs font-bold text-yellow-300 flex items-center gap-1">
+                    <Star className="w-3 h-3 fill-yellow-400" />
+                    {p.average_rating.toFixed(1)}
+                  </div>
+                </button>
+              ))}
+            </div>
+            <div className="lg:col-span-2">
+              {selectedPerson && (
+                <div className="p-6 rounded-2xl bg-surface border border-white/10 space-y-5">
+                  <div>
+                    <h2 className="text-2xl font-extrabold text-white">{selectedPerson.name}</h2>
+                    <p className="text-xs text-slate-300 mt-0.5">
+                      {selectedPerson.known_for_department}{" "}
+                      {selectedPerson.country ? `• ${selectedPerson.country}` : ""}
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {selectedPerson.filmography.map((f) => (
+                      <button
+                        type="button"
+                        key={f.work_id}
+                        onClick={() => handleOpenDossier(f.work_id)}
+                        className="text-left p-3 rounded-xl bg-surface-elevated border border-white/10 hover:border-brand-red/50 flex items-center justify-between cursor-pointer"
+                      >
+                        <div>
+                          <div className="text-sm font-bold text-white">{f.title}</div>
+                          <div className="text-[11px] text-slate-300">
+                            {f.release_year || f.status} • {WORK_TYPE_LABELS[f.work_type] || f.work_type}
+                          </div>
+                        </div>
+                        {f.canonical_rating > 0 && (
+                          <div className="text-xs font-bold text-yellow-300 flex items-center gap-1">
+                            <Star className="w-3.5 h-3.5 fill-yellow-400" />
+                            {f.canonical_rating.toFixed(1)}
+                          </div>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {subMode === "calendar" && (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <h2 className="text-xl font-bold text-white flex items-center gap-2">
+              <Calendar className="w-5 h-5 text-brand-red" />
+              Agenda Unificada de Estreias
+            </h2>
+            <div className="flex items-center gap-2">
+              {["", "confirmed", "estimated", "announced"].map((lvl) => (
+                <button
+                  type="button"
+                  key={lvl || "all"}
+                  onClick={() => setCalendarConfidenceFilter(lvl)}
+                  className={`min-h-[40px] px-3.5 rounded-xl text-xs font-bold border cursor-pointer ${calendarConfidenceFilter === lvl
+                    ? "bg-brand-red text-white border-brand-red"
+                    : "bg-surface-elevated text-slate-200 border-white/10"
+                    }`}
+                >
+                  {lvl === "" ? "Todos" : CONFIDENCE_BADGES[lvl]?.label || lvl}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {calendarEvents.map((ev) => {
+              const badge = CONFIDENCE_BADGES[ev.confidence_level] || {
+                label: ev.confidence_level,
+                color: "bg-white/10 text-white border-white/20",
+              };
+              return (
+                <button
+                  type="button"
+                  key={ev.id}
+                  onClick={() => ev.work_id && handleOpenDossier(ev.work_id)}
+                  className="text-left p-4 rounded-2xl bg-surface border border-white/10 hover:border-brand-red/50 flex items-start justify-between gap-4 cursor-pointer"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2">
+                      <span className="px-2.5 py-0.5 rounded-md bg-brand-red/20 text-brand-red text-xs font-black">
+                        {ev.event_date}
+                      </span>
+                      <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${badge.color}`}>
+                        {badge.label}
+                      </span>
+                    </div>
+                    <h3 className="text-base font-bold text-white">{ev.event_title}</h3>
+                    <p className="text-xs text-slate-300">
+                      Obra: <strong className="text-white">{ev.work_title}</strong> • {ev.territory}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

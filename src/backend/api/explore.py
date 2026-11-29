@@ -2,15 +2,27 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from sqlmodel import Session
 
 from src.backend.core.cache import catalog_cache, discovery_cache
 from src.backend.core.database import get_eztv_session, get_session
 from src.backend.repositories.discovery_engine import DiscoveryEngineRepository
+from src.backend.repositories.preferences import (
+    ExplorePreferencesRepository,
+    UserExplorePreferences,
+)
+from src.backend.services.discovery_feed import DiscoveryFeedService, RouletteScope
 from src.backend.services.federated_catalog import FederatedCatalogService
+from src.backend.services.hydration_orchestrator import (
+    HydrationPipelineStatus,
+    hydration_orchestrator,
+)
+from src.backend.services.imdb_deep_scraper import IMDbDeepScraperService
+from src.backend.services.imdb_sync_service import IMDbSyncJobStatus, imdb_sync_service
 
 router = APIRouter(prefix="/explore", tags=["Audiovisual Discovery Engine"])
 
@@ -122,6 +134,92 @@ def get_work_dossier(
     return dossier
 
 
+@router.get("/works/{work_id}/seasons/{season_num}")
+async def get_work_season_episodes(
+    work_id: str,
+    season_num: int,
+    hydrate: bool = Query(
+        False, description="Hidratar episódios sob demanda se temporada estiver oca"
+    ),
+    session: Session = Depends(get_session),
+    eztv_session: Session = Depends(get_eztv_session),
+) -> dict[str, Any]:
+    """Retrieve episodes for a specific season on-demand (supports >300 episode series, DEC-002)."""
+    _ensure_seeded(session)
+    parsed_id: int | str = int(work_id) if work_id.isdigit() else work_id
+    result = DiscoveryEngineRepository.get_work_season_episodes(
+        session, parsed_id, season_num, eztv_session=eztv_session
+    )
+    if not result:
+        raise HTTPException(status_code=404, detail=f"Obra #{work_id} não encontrada.")
+
+    if hydrate:
+        from src.backend.core.domain_concurrency import create_shared_http_client
+        from src.backend.models.catalog_domain import IMDbCatalogShow
+
+        imdb_id = result["imdb_id"]
+        row = session.get(IMDbCatalogShow, imdb_id)
+        tmdb_tv_id = row.tmdb_id if row else None
+        session.rollback()
+        client = create_shared_http_client(timeout=6.0)
+        try:
+            eps_payload, _ = await IMDbDeepScraperService.fetch_series_episodes(
+                client,
+                imdb_id,
+                tmdb_tv_id=tmdb_tv_id,
+                target_seasons=[season_num],
+                max_fallback_seasons=1,
+            )
+            if eps_payload:
+                IMDbDeepScraperService.upsert_hydrated_episodes(
+                    session, imdb_id, eps_payload, force=False
+                )
+                session.commit()
+                result = (
+                    DiscoveryEngineRepository.get_work_season_episodes(
+                        session, imdb_id, season_num, eztv_session=eztv_session
+                    )
+                    or result
+                )
+        finally:
+            await client.aclose()
+
+    return result
+
+
+@router.post("/works/{work_id}/deep-refresh")
+async def deep_refresh_work(
+    work_id: str,
+    force: bool = Query(
+        False,
+        description="Forçar substituição de campos completos válidos (Replace-on-Success mantido)",
+    ),
+    session: Session = Depends(get_session),
+    eztv_session: Session = Depends(get_eztv_session),
+) -> dict[str, Any]:
+    """Execute Trifásico Deep Refresh (Metadata + 3-Layer IMDb Scrape + Episodes + P2P Sources)."""
+    _ensure_seeded(session)
+    try:
+        return await IMDbDeepScraperService.execute_deep_refresh(
+            session=session,
+            eztv_session=eztv_session,
+            work_identifier=work_id,
+            force=force,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/works/{work_id}/fetch-ptbr")
+async def fetch_work_ptbr_synopsis(
+    work_id: str,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    """Explicit user-triggered JIT lookup for PT-BR synopsis (DEC-006)."""
+    _ensure_seeded(session)
+    return await IMDbDeepScraperService.fetch_ptbr_synopsis_jit(session, work_id)
+
+
 @router.get("/people")
 def list_people(
     q: Optional[str] = Query(None, description="Filtrar por nome da pessoa"),
@@ -216,9 +314,7 @@ def get_mainstream_stats(
 
 @router.post("/update-mainstream")
 async def update_mainstream_database(
-    mode: str = Query(
-        "delta", description="Modo de atualização: delta, hydrate ou badges"
-    ),
+    mode: str = Query("delta", description="Modo de atualização: delta, hydrate ou badges"),
     limit: int = Query(25, ge=1, le=200, description="Lote de títulos para hidratação"),
     session: Session = Depends(get_session),
     eztv_session: Session = Depends(get_eztv_session),
@@ -234,3 +330,211 @@ async def update_mainstream_database(
     discovery_cache.invalidate()
     catalog_cache.invalidate()
     return result
+
+
+@router.get("/preferences", response_model=UserExplorePreferences)
+def get_explore_preferences(
+    session: Session = Depends(get_session),
+) -> UserExplorePreferences:
+    """Retrieve persisted UI/interaction preferences from data/mainstream.db sync_state."""
+    return ExplorePreferencesRepository.get_preferences(session)
+
+
+@router.put("/preferences", response_model=UserExplorePreferences)
+def update_explore_preferences(
+    prefs: UserExplorePreferences,
+    session: Session = Depends(get_session),
+) -> UserExplorePreferences:
+    """Validate and persist UI/interaction preferences into data/mainstream.db sync_state."""
+    return ExplorePreferencesRepository.save_preferences(session, prefs)
+
+
+@router.get("/feed")
+def get_discovery_feed(
+    session_seed: str = Query("default", description="Semente rotativa de sessão"),
+    roulette_scope: RouletteScope = Query(
+        "all", description="Escopo: all, movie, tv_show, with_media"
+    ),
+    roulette_spin: int = Query(0, ge=0, description="Contador de giros da roleta"),
+    session: Session = Depends(get_session),
+    eztv_session: Session = Depends(get_eztv_session),
+) -> dict[str, Any]:
+    """Read-only organic showcase feed (Hero Pool, Roulette, 10x100 Unique Smart Lists)."""
+    return DiscoveryFeedService.get_feed(
+        session,
+        eztv_session,
+        session_seed=session_seed,
+        roulette_scope=roulette_scope,
+        roulette_spin=roulette_spin,
+    )
+
+
+class ImpressionsPayload(BaseModel):
+    """Payload for recording exposed titles into discovery_impressions_v1."""
+
+    imdb_ids: list[str]
+    surface: str = "hero"
+
+
+@router.post("/impressions")
+def record_discovery_impressions(
+    payload: ImpressionsPayload,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    """Persist exposed titles into sync_state ring-buffer (decoupled from GET /feed)."""
+    prefs = ExplorePreferencesRepository.get_preferences(session)
+    return DiscoveryFeedService.record_impressions(
+        session,
+        payload.imdb_ids,
+        surface=payload.surface,
+        ttl_hours=prefs.impression_ttl_hours,
+    )
+
+
+@router.get("/hydration/status", response_model=HydrationPipelineStatus)
+def get_hydration_status(
+    session: Session = Depends(get_session),
+    sources_session: Session = Depends(get_eztv_session),
+) -> HydrationPipelineStatus:
+    """Return real-time 3-pillar maturity, cursor checkpoints and 6-tier provenance."""
+    return hydration_orchestrator.get_status(session, sources_session)
+
+
+@router.post("/hydration/start", response_model=HydrationPipelineStatus)
+async def start_hydration_pipeline(
+    scope: Literal["all", "sources", "metadata"] = Query(
+        "all", description="Escopo do motor unificado: all, sources ou metadata"
+    ),
+    run_mode: Literal["novidades", "varredura"] = Query(
+        "novidades", description="Modo finito: novidades (rápido) ou varredura (profunda)"
+    ),
+    target_provider: Optional[str] = Query(
+        None, description="Foco opcional: tmdb, tvmaze, yify, tgx, nyaasi, bitsearch, glodls"
+    ),
+    metadata_mode: Literal["pending", "missing_synopsis_ptbr"] = Query(
+        "pending", description="Modo da fila de metadados: pending ou missing_synopsis_ptbr"
+    ),
+    session: Session = Depends(get_session),
+    sources_session: Session = Depends(get_eztv_session),
+) -> HydrationPipelineStatus:
+    """Start or resume the cooperative background 3-pillar hydration pipeline."""
+    return hydration_orchestrator.start(
+        session,
+        sources_session,
+        scope=scope,
+        run_mode=run_mode,
+        target_provider=target_provider,
+        metadata_mode=metadata_mode,
+    )
+
+
+class HydrationConfigUpdate(BaseModel):
+    """Configuração de varredura e novidades da hidratação (ADR-020)."""
+
+    sweep_min_votes: Optional[int] = None
+    sweep_enabled_sources: Optional[list[str]] = None
+    recent_pages_per_source: Optional[int] = None
+
+
+@router.post("/hydration/config", response_model=HydrationPipelineStatus)
+def update_hydration_config(
+    payload: HydrationConfigUpdate,
+    session: Session = Depends(get_session),
+    sources_session: Session = Depends(get_eztv_session),
+) -> HydrationPipelineStatus:
+    """Persist sweep threshold, eligible sweep sources, and recent pages count."""
+    try:
+        return hydration_orchestrator.update_config(
+            session,
+            sources_session,
+            sweep_min_votes=payload.sweep_min_votes,
+            sweep_enabled_sources=payload.sweep_enabled_sources,
+            recent_pages_per_source=payload.recent_pages_per_source,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/hydration/pause", response_model=HydrationPipelineStatus)
+async def pause_hydration_pipeline(
+    session: Session = Depends(get_session),
+    sources_session: Session = Depends(get_eztv_session),
+) -> HydrationPipelineStatus:
+    """Pause background hydration cleanly while keeping resumable checkpoints intact."""
+    return await hydration_orchestrator.pause(session, sources_session)
+
+
+@router.post("/hydration/step")
+async def step_hydration_pipeline(
+    scope: Literal["all", "sources", "metadata"] = Query("all"),
+    target_provider: Optional[str] = Query(None),
+    metadata_mode: Literal["pending", "missing_synopsis_ptbr"] = Query("pending"),
+    yts_pages: int = Query(6, ge=1, le=20),
+    sidecar_pages: int = Query(2, ge=1, le=5),
+    sweep_batch: int = Query(12, ge=1, le=25),
+    meta_batch: int = Query(80, ge=1, le=250),
+    session: Session = Depends(get_session),
+    sources_session: Session = Depends(get_eztv_session),
+) -> dict[str, Any]:
+    """Execute one bounded, checkpointed step across the 3 hydration pillars."""
+    return await hydration_orchestrator.run_single_step(
+        session,
+        sources_session,
+        scope=scope,
+        target_provider=target_provider,
+        metadata_mode=metadata_mode,
+        yts_pages=yts_pages,
+        sidecar_pages=sidecar_pages,
+        sweep_batch=sweep_batch,
+        meta_batch=meta_batch,
+    )
+
+
+@router.post("/hydration/reset-cursor", response_model=HydrationPipelineStatus)
+def reset_hydration_cursor(
+    target: str = Query(
+        "all",
+        description="Alvo do reset: all, yify, tgx, nyaasi, bitsearch, glodls",
+    ),
+    session: Session = Depends(get_session),
+    sources_session: Session = Depends(get_eztv_session),
+) -> HydrationPipelineStatus:
+    """Reset persisted checkpoints back to BOOTSTRAP page 1 / offset 0."""
+    return hydration_orchestrator.reset_cursor(session, sources_session, target=target)
+
+
+@router.post("/hydration/sources/{source_key}/skip-recent", response_model=HydrationPipelineStatus)
+def skip_recent_source_pagination(
+    source_key: str,
+    session: Session = Depends(get_session),
+    sources_session: Session = Depends(get_eztv_session),
+) -> HydrationPipelineStatus:
+    """Manually advance a Sidecar source from recent pages directly into catalog sweep."""
+    return hydration_orchestrator.skip_recent(session, sources_session, source_key=source_key)
+
+
+@router.get("/imdb/status", response_model=IMDbSyncJobStatus)
+def get_imdb_canonical_sync_status(
+    session: Session = Depends(get_session),
+) -> IMDbSyncJobStatus:
+    """Return status of IMDb canonical TSV sync and FTS5 rebuild."""
+    return imdb_sync_service.get_status(session)
+
+
+@router.post("/imdb/sync", response_model=IMDbSyncJobStatus)
+async def trigger_imdb_canonical_sync(
+    include_episodes: bool = Query(
+        False, description="Incluir atualização de episódios (~4,5M linhas)"
+    ),
+    session: Session = Depends(get_session),
+) -> IMDbSyncJobStatus:
+    """Trigger cooperative asynchronous IMDb TSV dataset sync."""
+    return await imdb_sync_service.start_sync(session, include_episodes=include_episodes)
+
+
+@router.post("/imdb/reindex-fts", response_model=IMDbSyncJobStatus)
+async def trigger_imdb_fts_reindex(
+    session: Session = Depends(get_session),
+) -> IMDbSyncJobStatus:
+    """Trigger cooperative asynchronous FTS5 index rebuild on shows_fts."""
+    return await imdb_sync_service.start_reindex_fts(session)

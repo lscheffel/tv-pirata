@@ -28,11 +28,12 @@ def _configure_sqlite_pragmas(dbapi_connection: object, _connection_record: obje
         cur.execute("PRAGMA temp_store=MEMORY")
         cur.execute("PRAGMA cache_size=-64000")
         cur.execute("PRAGMA mmap_size=268435456")
-        cur.execute("PRAGMA busy_timeout=5000")
+        cur.execute("PRAGMA busy_timeout=15000")
     except Exception:
         pass
     finally:
         cur.close()
+
 
 # Default SQLite Dual-SSOT database paths (ADR-011)
 DEFAULT_MAINSTREAM_DB_PATH = Path("data/mainstream.db")
@@ -102,13 +103,264 @@ def get_sources_engine(custom_url: Optional[str] = None):
     return get_eztv_engine(custom_url)
 
 
+def _migrate_showrecord_adr022(active_engine: Engine) -> None:
+    """Safely migrate showrecord via Create-Copy-Drop-Rename (ADR-022 AMP-01)."""
+    inspector = inspect(active_engine)
+    table_names = set(inspector.get_table_names())
+    if "showrecord" not in table_names:
+        return
+
+    cols_map = {c["name"]: c for c in inspector.get_columns("showrecord")}
+    indexes = inspector.get_indexes("showrecord")
+    uqs = inspector.get_unique_constraints("showrecord")
+
+    tmdb_col = cols_map.get("tmdb_id")
+    tmdb_not_null = bool(tmdb_col and not tmdb_col.get("nullable", True))
+    tmdb_unique = any(
+        idx.get("unique") and idx.get("column_names") == ["tmdb_id"] for idx in indexes
+    ) or any(uq.get("column_names") == ["tmdb_id"] for uq in uqs)
+    missing_new_cols = "is_favorite" not in cols_map or "in_library" not in cols_map
+
+    if tmdb_not_null or tmdb_unique or missing_new_cols:
+        has_fav = "is_favorite" in cols_map
+        has_in_lib = "in_library" in cols_map
+        raw_conn = active_engine.raw_connection()
+        try:
+            cur = raw_conn.cursor()
+            cur.execute("PRAGMA foreign_keys=OFF")
+            cur.execute("PRAGMA legacy_alter_table=ON")
+            cur.execute("BEGIN IMMEDIATE")
+            try:
+                cur.execute(
+                    "UPDATE showrecord SET imdb_id = NULL "
+                    "WHERE imdb_id IS NOT NULL AND TRIM(imdb_id) = ''"
+                )
+                cur.execute(
+                    "UPDATE showrecord SET imdb_id = LOWER(TRIM(imdb_id)) WHERE imdb_id IS NOT NULL"
+                )
+                cur.execute(
+                    "UPDATE showrecord SET user_status = 'abandoned' WHERE user_status = 'dropped'"
+                )
+                cur.execute(
+                    "UPDATE showrecord SET user_status = 'paused' WHERE user_status = 'on_hold'"
+                )
+
+                dup_groups = cur.execute(
+                    "SELECT imdb_id, MIN(id) FROM showrecord "
+                    "WHERE imdb_id IS NOT NULL GROUP BY imdb_id HAVING COUNT(*) > 1"
+                ).fetchall()
+                for dup_imdb, keep_id in dup_groups:
+                    dup_ids = [
+                        r[0]
+                        for r in cur.execute(
+                            "SELECT id FROM showrecord WHERE imdb_id = ? AND id != ?",
+                            (dup_imdb, keep_id),
+                        ).fetchall()
+                    ]
+                    for dup_id in dup_ids:
+                        if "seasonrecord" in table_names:
+                            cur.execute(
+                                """
+                                UPDATE seasonrecord SET show_id = ?
+                                WHERE show_id = ? AND season_number NOT IN (
+                                    SELECT season_number FROM seasonrecord WHERE show_id = ?
+                                )
+                                """,
+                                (keep_id, dup_id, keep_id),
+                            )
+                            cur.execute("DELETE FROM seasonrecord WHERE show_id = ?", (dup_id,))
+                        if "showtaglink" in table_names:
+                            cur.execute(
+                                "UPDATE OR IGNORE showtaglink SET show_id = ? WHERE show_id = ?",
+                                (keep_id, dup_id),
+                            )
+                            cur.execute("DELETE FROM showtaglink WHERE show_id = ?", (dup_id,))
+                        if "releasenotificationrecord" in table_names:
+                            cur.execute(
+                                "UPDATE OR IGNORE releasenotificationrecord "
+                                "SET show_id = ? WHERE show_id = ?",
+                                (keep_id, dup_id),
+                            )
+                            cur.execute(
+                                "DELETE FROM releasenotificationrecord WHERE show_id = ?",
+                                (dup_id,),
+                            )
+                        cur.execute("DELETE FROM showrecord WHERE id = ?", (dup_id,))
+
+                cur.execute("DROP TABLE IF EXISTS showrecord_new")
+                cur.execute(
+                    """
+                    CREATE TABLE showrecord_new (
+                        id INTEGER NOT NULL PRIMARY KEY,
+                        tmdb_id INTEGER,
+                        tvmaze_id INTEGER,
+                        imdb_id VARCHAR,
+                        title VARCHAR NOT NULL,
+                        original_title VARCHAR,
+                        overview VARCHAR NOT NULL,
+                        poster_url VARCHAR,
+                        backdrop_url VARCHAR,
+                        rating FLOAT NOT NULL,
+                        genres VARCHAR NOT NULL,
+                        first_air_date VARCHAR,
+                        status VARCHAR,
+                        user_status VARCHAR NOT NULL,
+                        is_favorite BOOLEAN NOT NULL DEFAULT 0,
+                        in_library BOOLEAN NOT NULL DEFAULT 1,
+                        created_at DATETIME NOT NULL,
+                        updated_at DATETIME NOT NULL
+                    )
+                    """
+                )
+                fav_expr = "COALESCE(is_favorite, 0)" if has_fav else "0"
+                lib_expr = "COALESCE(in_library, 1)" if has_in_lib else "1"
+                cur.execute(
+                    f"""
+                    INSERT INTO showrecord_new (
+                        id, tmdb_id, tvmaze_id, imdb_id, title, original_title,
+                        overview, poster_url, backdrop_url, rating, genres,
+                        first_air_date, status, user_status, is_favorite, in_library,
+                        created_at, updated_at
+                    )
+                    SELECT
+                        id,
+                        CASE WHEN tmdb_id = 0 THEN NULL ELSE tmdb_id END,
+                        tvmaze_id,
+                        imdb_id,
+                        title,
+                        original_title,
+                        COALESCE(overview, ''),
+                        poster_url,
+                        backdrop_url,
+                        COALESCE(rating, 0.0),
+                        COALESCE(genres, ''),
+                        first_air_date,
+                        status,
+                        COALESCE(user_status, 'plan_to_watch'),
+                        {fav_expr},
+                        {lib_expr},
+                        created_at,
+                        updated_at
+                    FROM showrecord
+                    """
+                )
+                cur.execute("DROP TABLE showrecord")
+                cur.execute("ALTER TABLE showrecord_new RENAME TO showrecord")
+                cur.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_showrecord_imdb_id "
+                    "ON showrecord(imdb_id) WHERE imdb_id IS NOT NULL"
+                )
+                cur.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_showrecord_tmdb_id ON showrecord(tmdb_id)"
+                )
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_showrecord_title ON showrecord(title)")
+                cur.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_showrecord_library_status "
+                    "ON showrecord(in_library, is_favorite, user_status)"
+                )
+
+                # Prune historical orphans created when SQLite ran with foreign_keys=OFF
+                if "seasonrecord" in table_names:
+                    cur.execute(
+                        "DELETE FROM seasonrecord WHERE show_id NOT IN (SELECT id FROM showrecord)"
+                    )
+                if "episoderecord" in table_names and "seasonrecord" in table_names:
+                    cur.execute(
+                        "DELETE FROM episoderecord "
+                        "WHERE season_id NOT IN (SELECT id FROM seasonrecord)"
+                    )
+                if "episodewatchrecord" in table_names and "episoderecord" in table_names:
+                    cur.execute(
+                        "DELETE FROM episodewatchrecord "
+                        "WHERE episode_id NOT IN (SELECT id FROM episoderecord)"
+                    )
+                if "localmediarecord" in table_names and "episoderecord" in table_names:
+                    cur.execute(
+                        "DELETE FROM localmediarecord "
+                        "WHERE episode_id NOT IN (SELECT id FROM episoderecord)"
+                    )
+                if "showtaglink" in table_names:
+                    cur.execute(
+                        "DELETE FROM showtaglink WHERE show_id NOT IN (SELECT id FROM showrecord)"
+                    )
+                if "releasenotificationrecord" in table_names:
+                    cur.execute(
+                        "DELETE FROM releasenotificationrecord "
+                        "WHERE show_id NOT IN (SELECT id FROM showrecord)"
+                    )
+
+                fk_errors: list[tuple] = []
+                for chk_tbl in (
+                    "showrecord",
+                    "seasonrecord",
+                    "episoderecord",
+                    "episodewatchrecord",
+                    "localmediarecord",
+                    "showtaglink",
+                    "releasenotificationrecord",
+                ):
+                    if chk_tbl in table_names:
+                        fk_errors.extend(
+                            cur.execute(f"PRAGMA foreign_key_check({chk_tbl})").fetchall()
+                        )
+                if fk_errors:
+                    raise RuntimeError(f"PRAGMA foreign_key_check failed: {fk_errors}")
+                cur.execute("COMMIT")
+            except Exception:
+                cur.execute("ROLLBACK")
+                raise
+            finally:
+                cur.execute("PRAGMA legacy_alter_table=OFF")
+                cur.close()
+        finally:
+            raw_conn.close()
+    else:
+        with active_engine.begin() as conn:
+            conn.execute(
+                text(
+                    "UPDATE showrecord SET user_status = 'abandoned' WHERE user_status = 'dropped'"
+                )
+            )
+            conn.execute(
+                text("UPDATE showrecord SET user_status = 'paused' WHERE user_status = 'on_hold'")
+            )
+            conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_showrecord_imdb_id "
+                    "ON showrecord(imdb_id) WHERE imdb_id IS NOT NULL"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS idx_showrecord_library_status "
+                    "ON showrecord(in_library, is_favorite, user_status)"
+                )
+            )
+
+
 def init_db(target_engine=None) -> None:
     """Initialize mainstream.db tables, IMDb show merge/badge columns, and composite indexes."""
     active_engine = target_engine or mainstream_engine
     SQLModel.metadata.create_all(active_engine)
     imdb_metadata.create_all(active_engine)
+    _migrate_showrecord_adr022(active_engine)
     inspector = inspect(active_engine)
-    if "shows" in set(inspector.get_table_names()):
+    table_names = set(inspector.get_table_names())
+    if "episodes_catalog" in table_names:
+        ep_cols = {c["name"] for c in inspector.get_columns("episodes_catalog")}
+        if "show_imdb_id" in ep_cols:
+            with active_engine.begin() as conn:
+                if "air_date" not in ep_cols:
+                    conn.execute(text("ALTER TABLE episodes_catalog ADD COLUMN air_date TEXT"))
+                if "overview" not in ep_cols:
+                    conn.execute(text("ALTER TABLE episodes_catalog ADD COLUMN overview TEXT"))
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS idx_episodes_show_se "
+                        "ON episodes_catalog(show_imdb_id, season, episode)"
+                    )
+                )
+    if "shows" in table_names:
         cols = {c["name"] for c in inspector.get_columns("shows")}
         additive = [
             ("tvmaze_id", "INTEGER"),
@@ -264,9 +516,12 @@ def init_mainstream_db(target_engine=None) -> None:
 
 
 def init_eztv_db(target_engine=None) -> None:
-    """Initialize sources.db tables (EZTV + P2P catalog), stats, indexes, and FTS5."""
+    """Initialize sources.db tables (EZTV + multi-source + P2P), stats, indexes, and FTS5."""
+    from src.backend.models.sources_db import sources_metadata
+
     active_engine = target_engine or sources_engine
     eztv_metadata.create_all(active_engine)
+    sources_metadata.create_all(active_engine)
     from src.backend.models.db import CatalogRelease, CatalogShow
 
     SQLModel.metadata.create_all(
@@ -275,6 +530,45 @@ def init_eztv_db(target_engine=None) -> None:
     )
     inspector = inspect(active_engine)
     table_names = set(inspector.get_table_names())
+    with active_engine.begin() as conn:
+        if "external_sources" in table_names:
+            es_cols = {c["name"] for c in inspector.get_columns("external_sources")}
+            es_additive = [
+                ("adapter_key", "TEXT DEFAULT 'eztv'"),
+                ("source_kind", "TEXT DEFAULT 'torrent_mirrorable'"),
+                ("config_json", "TEXT DEFAULT '{}'"),
+                ("priority", "INTEGER DEFAULT 100"),
+                ("cooldown_until", "TIMESTAMP"),
+            ]
+            for c_name, c_type in es_additive:
+                if c_name not in es_cols:
+                    conn.execute(text(f"ALTER TABLE external_sources ADD COLUMN {c_name} {c_type}"))
+            conn.execute(
+                text(
+                    """
+                    UPDATE external_sources
+                    SET adapter_key = CASE
+                        WHEN source_key = 'yify' THEN 'yify'
+                        WHEN source_key = '1337x' THEN 'torrent_api_py'
+                        ELSE COALESCE(NULLIF(adapter_key, ''), source_key)
+                    END
+                    WHERE adapter_key IS NULL OR adapter_key = ''
+                    """
+                )
+            )
+        if "external_releases" in table_names:
+            er_cols = {c["name"] for c in inspector.get_columns("external_releases")}
+            er_additive = [
+                ("matched_by", "TEXT DEFAULT 'exact_imdb'"),
+                ("match_confidence", "REAL DEFAULT 1.0"),
+                ("last_checked_at", "TIMESTAMP"),
+            ]
+            for c_name, c_type in er_additive:
+                if c_name not in er_cols:
+                    conn.execute(
+                        text(f"ALTER TABLE external_releases ADD COLUMN {c_name} {c_type}")
+                    )
+
     if "shows" not in table_names:
         return
 

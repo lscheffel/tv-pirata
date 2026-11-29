@@ -4,6 +4,117 @@ Este documento consolida os marcos de valor de negócio, evolução arquitetural
 
 ---
 
+## 🚀 Release v0.8.0 — Modal Estendido Soberano (`10B-Adaptativo`), Scraper Direto IMDb, Vitrine Orgânica, Hidratação Multi-Fonte & Stack Docker (`ADR-012`..`ADR-022`, 2026-11-29)
+
+### 🌟 Destaques Executivos e Valor de Produto
+
+A versão **v0.8.0** consolida onze decisões arquiteturais (`ADR-012` a `ADR-022`) sobre a fundação Dual-SSOT (`data/mainstream.db` + `data/sources.db`):
+
+1. **Modal Estendido Soberano Global (`ExtendedTitleModal.tsx` — `ADR-022`):**
+   - Substitui os 3 modais fragmentados anteriores por um único modal adaptativo global para filmes e séries com Visão Geral imediata em 2 colunas (capa `2:3` + backdrop, título PT-BR + título original, **`Mês/Ano`** real de `release_date`, duração, classificação, país/idioma, **`★ Nota + Votos`** clicável ao IMDb, controles independentes `♥ Favoritar` / `+ Biblioteca` / `Status`, sinopse bilíngue `PT-BR | EN-US` com busca JIT explícita no clique em `PT`, trailer YouTube inline sob demanda vs. vídeo IMDb externo, separação entre **Streams Oficiais** e **Fontes P2P/SMB**, categorias clicáveis, diretor/criadores e top 6 atores expansíveis), abas inferiores condicionais (`Episódios (N)` com paginação `>300` episódios e `Similares & Proveniência` com pilha `← Voltar`) e `TorrentModal` empilhado (`z-[60]`).
+2. **Deep Refresh Trifásico com Scraper Direto do IMDb & Menu `⋮` Universal (`ADR-022`):**
+   - Novo motor `imdb_deep_scraper.py` em 3 camadas (`__NEXT_DATA__` $\rightarrow$ `ld+json` $\rightarrow$ `/pt/` $\parallel$ CDN `v3.sg.media-imdb.com/suggestion` + fallback Wikidata SPARQL sob AWS WAF `HTTP 202`) + hidratação paralela de episódios (`TVMaze` 1-shot / até 4 temporadas) + P2P JIT sob semântica estrita `Replace-on-Success`, acionável pelo menu de 3 pontos universal (`TitleQuickActionsMenu.tsx`) com atualização instantânea via `TitlePatchContext`.
+   - Migração SQLite *Safe-Rebuild* de `showrecord` (`uq_showrecord_imdb_id`, `is_favorite`, `in_library` ortogonal) e APIs batch atômicas por `imdb_id`.
+3. **Vitrine Orgânica, Separação `Descobrir` vs. `Catálogo` & Filtros de Mood (`ADR-021`):**
+   - `DiscoverView.tsx` (Hero Vivo rotativo, Roleta Contextual contrastante e 10 Listas Inteligentes de até 100 itens 100% únicos via `DiscoveryFeedService`), `CatalogView.tsx` dedicado, `DiscoveryFeedPanel.tsx` nas Configurações, filtros globais de Mood (*No Drama*, *Darkside*, *Riseup*) e Controle Parental ativo por padrão.
+4. **Ecossistema Pluggable 1:N, Motor de 3 Pilares, Configurações IDE & Stack Docker (`ADR-012`..`ADR-020`):**
+   - Sistema extensível de plugins (`eztv`, `yify` `accel.li` v2 com auto-cura de presença, `torrent_api_py` 12 sites + sidecar `:8009` embarcado, `torznab`, `unique_web`), cascata bilíngue de 6 degraus (`CascadingMetadataEnricher`), paralelismo 3-fases (`DomainSemaphoreRegistry`), modos `Novidades` vs. `Varredura Profunda`, Configurações Master-Detail em 5 painéis e stack Docker multi-stage pronta para produção (`:8005`).
+
+### 📊 Métricas da Release v0.8.0
+- **Testes Automatizados:** **`95 passed`** (100% herméticos e offline).
+- **ADRs Consolidadas e Arquivadas:** **`22/22`** (`ADR-001` a `ADR-022` — 100% arquivadas com certificados `ER.md`).
+- **Qualidade Estática & Build:** `ruff check` (`All checks passed!`), `tsc && vite build` e imagem Docker `tv-pirata` saudável em `:8005`.
+
+---
+
+## 🚀 Paralelismo Bifurcado (Fan-out HTTP $\rightarrow$ Fan-in SQLite) & Correção 422 — ADR-017 (Branch `UI-UX`, 2026-11-20)
+
+### 🌟 Destaques Executivos e Evolução Arquitetural (`ADR-017`)
+1. **Fim do Bloqueio `422` no Sidecar (`torrent_api_sidecar.py` + `torrent_api_py_adapter.py`):**
+   - Páginas acima de `20` no `/api/v1/recent` agora retornam `data: []` (`exhausted: true`) sem erro `422`, e feeds sem novos itens migram automaticamente para o `sweep_canonical_catalog_presence` (destravando `nyaasi` e `bitsearch`).
+2. **Concorrência Segura em 3 Fases (`Prepare DB -> Fan-out HTTP -> Fan-in DB`):**
+   - Novo [`domain_concurrency.py`](file:///home/loupan/projetosVS/tv-pirata/src/backend/core/domain_concurrency.py) com semáforos isolados por event loop (`tmdb=8`, `yify/tgx/glodls/sidecar=4`, `nyaasi/bitsearch/imdb/tvmaze/jikan=2`) e pool `httpx.AsyncClient` Keep-Alive compartilhado.
+   - As *lanes* **Fontes P2P** e **Metadados (Capas & Sinopses)** rodam em paralelo com lotes ampliados (`yts_pages=6`, `sweep_batch=12`, `meta_batch=20`), gravando no SQLite em lote único ao final.
+   - Suíte hermética ampliada para **79 testes aprovados**.
+
+---
+
+## 🚀 Configurações Master-Detail Estilo IDE, Linguagem Humana & Telemetria Viva — ADR-016 (Branch `UI-UX`, 2026-11-20)
+
+### 🌟 Destaques Executivos e Evolução Arquitetural (`ADR-016`)
+1. **Tela de Configurações Reestruturada (`StatusConfigView.tsx` & `settings/`):**
+   - Layout em 2 colunas estilo *Settings* de IDE com busca rápida (`"Filtrar ajustes..."`) e 4 categorias claras (**Atualização & Catálogo**, **Fontes & Provedores**, **Experiência no Explorar** e **Avançado & Manutenção**).
+   - Edição e criação de fontes migradas para modal focado ([SourcesProvidersPanel.tsx](file:///home/loupan/projetosVS/tv-pirata/src/frontend/src/components/settings/SourcesProvidersPanel.tsx)), eliminando o scroll monolítico e os gatilhos redundantes de sincronização.
+2. **Linguagem 100% Humana & Telemetria Viva (`HydrationConsoleCard.tsx` + `hydration_orchestrator.py`):**
+   - Substituição de jargões internos (`BOOTSTRAP`/`DELTA`, `Pilar 1B/3`, `Dual-SSOT`, `Sweep @`) por rótulos humanos claros.
+   - Exibição ao vivo da etapa/título atual, **velocidade (`itens/min`)**, **tempo decorrido**, **tempo restante estimado (ETA)** e **Monitor de Atividade** colapsável com os últimos 15 eventos.
+
+---
+
+## 🚀 Motor Unificado dos 3 Pilares de Hidratação c/ `--resume`, Gatilho Inteligente & Cascata de 6 Degraus — ADR-015 (Branch `UI-UX`, 2026-11-19)
+
+### 🌟 Destaques Executivos e Evolução Arquitetural (`ADR-015`)
+1. **Gatilho Inteligente de Maturidade (`BOOTSTRAP` $\leftrightarrow$ `DELTA` — `DEC-001`):**
+   - `SmartBootstrapDetector` reconhece instalações limpas (modo `BOOTSTRAP` integral) vs bancos já populados (mantendo `IMDb` `279.362` e `EZTV` `860` em `DELTA` enquanto avança cursores persistentes de `yify`, `tgx`, `nyaasi`, `bitsearch` e `glodls`).
+2. **Pilar 1B: Presença Estrutural Profunda, Paginação e `Catalog Sweep` (`DEC-002`, `DEC-003`):**
+   - `YIFYSourceAdapter` ganhou cursor `next_page` (`1..1572`), cálculo de `total_pages` e `compact_presence` (Batch UPSERT em 1 linha leve por filme no Estágio 1B, com expansão JIT multi-resolução preservada ao abrir o modal no Estágio 2).
+   - `TorrentApiPySourceAdapter` + Sidecar `:8009` passam a paginar `page=1..N`, varrer 6 categorias de vídeo da APIBay (`glodls`), casar títulos alternativos entre parênteses no `nyaasi` e executar varredura guiada do catálogo canônico (`sweep_canonical_catalog_presence`).
+3. **Pilar 3: Auto-Cura Cross-DB & Cascata Hierárquica de 6 Degraus (`DEC-004`, `DEC-005`):**
+   - `CascadingMetadataEnricher` executa reconciliação mútua entre `EZTVShow` e `IMDbCatalogShow` (`cross_db_self_heal`) e aplica cascata bilíngue não destrutiva na ordem **`IMDb -> TMDB -> TVMaze -> EZTV -> YIFY -> Outras Fontes Abertas (Wikidata Batch SPARQL + Wikipédia PT/EN + Jikan v4)`**.
+4. **Console Unificado de 1 Botão & Operação Contínua (`DEC-006`):**
+   - Novo [HydrationConsoleCard.tsx](file:///home/loupan/projetosVS/tv-pirata/src/frontend/src/components/HydrationConsoleCard.tsx) em [StatusConfigView.tsx](file:///home/loupan/projetosVS/tv-pirata/src/frontend/src/components/StatusConfigView.tsx) e [SourcesView.tsx](file:///home/loupan/projetosVS/tv-pirata/src/frontend/src/components/SourcesView.tsx), API `/api/explore/hydration/*` e CLI `make hydrate` (`scripts/hydrate_ecosystem.py --resume`).
+   - Suíte hermética ampliada para **77 testes aprovados** e ciclo real validado nos bancos locais (`YTS` `251 -> 1.448` títulos, `TGx` `33 -> 303`, `BitSearch` `17 -> 69`, `GloDLS` `25 -> 199`).
+
+---
+
+## 🚀 Alinhamento `sources-apis.md`, Curadoria `Torrent-Api-py` (12 Sites), Sincronia Bipartida em 2 Etapas & Sync Command Deck — ADR-014 (Branch `UI-UX`, 2026-11-19)
+
+### 🌟 Destaques Executivos e Evolução Arquitetural (`ADR-014`)
+1. **Especificações Oficiais YTS v2 (`movies-api.accel.li`) & EZTV (`eztvx.to`) (`DEC-001`, `DEC-002`):**
+   - `YIFYSourceAdapter` migrado com migração idempotente para `https://movies-api.accel.li/api/v2/` consumindo os 4 endpoints oficiais (`list_movies.json`, `movie_details.json`, `movie_suggestions.json`, `movie_parental_guides.json`) e montando magnet links URL-safe (`quote_plus(dn)`) com os **10 trackers oficiais** (`build_official_magnet`).
+   - `EZTVSourceAdapter` e `EZTVProvider` padronizados com `?imdb_id=<num_sem_tt>` e `limit=100`, parser RSS oficial (`https://myrss.org/eztv`) e diagnóstico `https://eztvstatus.org/`.
+2. **Catálogo de 12 Provedores `Torrent-Api-py` + Quarteto Resiliente Default (`DEC-003`):**
+   - Substituição do seed `1337x` pelo quarteto pré-configurado **`tgx` (TorrentGalaxy)**, **`nyaasi` (Nyaa.si)**, **`bitsearch` (BitSearch)** e **`glodls` (GloDLS)** sobre um catálogo completo de 12 indexadores com modo dual (`/api/v1/recent` + `/api/v1/search`) e *fast-skip* quando o sidecar `:8009` estiver offline.
+3. **Sincronia Bipartida em 2 Etapas & Sync Command Deck (`DEC-004`, `DEC-005`, `DEC-006`):**
+   - **Etapa 1 (Presença Estrutural + Poda):** Modos `incremental`, `baseline`, `library` (*Minha Biblioteca*) e `prune` (`POST /api/sources/prune` para remover torrents mortos com `0 seeds`) com Match Canônico automático contra `mainstream.db`.
+   - **Etapa 2 (Hidratação Efêmera JIT no `TorrentModal.tsx`):** Padrão *Stale-While-Revalidate (SWR)* em `0ms`, roteamento por formato (`movie` vs `tv_show`), transação atômica `Replace-on-Success` e faixa colapsável **Inteligência YTS** (Guia Parental, Nota RT e 4 Sugestões Clicáveis).
+   - **Batch Join Soberano & Sync Command Deck (`SourcesView.tsx`):** Cards de **Fontes de Dados** deduplicados por `imdb_id` e hidratados em lote por `IMDbCatalogShow` (`mainstream.db`), Deck com 5 Receitas de 1 clique, gaveta de Ajuste Fino, **Onda Card a Card** com progresso orbital e gatilho **`⚡ Buscar & Ingerir ao Vivo`**.
+   - Suíte hermética ampliada para **73 testes aprovados** e `ADR-014` arquivada (`16/16` — [ADR-014-ER.md](file:///home/loupan/projetosVS/tv-pirata/docs/adr/ADR-014-ER.md)).
+
+---
+
+## 🚀 Sistema Extensível de Plugins para Fontes Externas — ADR-013 (Branch `UI-UX`, 2026-11-19)
+
+### 🌟 Destaques Executivos e Evolução Arquitetural (`ADR-013`)
+1. **Autodiscovery de Plugins (`pkgutil.iter_modules`) & Instâncias 1:N (`DEC-001`, `DEC-003`):**
+   - Novo pacote [src/backend/providers/sources/](file:///home/loupan/projetosVS/tv-pirata/src/backend/providers/sources/__init__.py) com contrato `BaseSourceAdapter`, decorator `@register_source_adapter` e 5 adaptadores concretos: `eztv_adapter.py` (catálogo base), `yify_adapter.py` (YTS JSON API v2), `torrent_api_py_adapter.py` (sidecar 1:N `Ryuk-me/Torrent-Api-py` cobrindo `1337x`, `tgx`, `piratebay`, `nyaasi`, `bitsearch`, `limetorrent`, `yts`), `torznab_adapter.py` (conector XML Jackett/Prowlarr via stdlib `xml.etree.ElementTree`) e `unique_web_adapter.py` (fontes web únicas não-torrent).
+   - CRUD completo de instâncias 1:N (`GET /api/sources/adapters`, `POST /api/sources`, `PATCH /api/sources/{key}`, `DELETE /api/sources/{key}`, `POST /api/sources/{key}/test`) com sanitização Zero-Trust (`validate_safe_url`, `mask_secret_config`, `merge_preserving_secrets`).
+2. **Lazy-Cache 24h com `EntityResolutionService` & Alerta Manual de CAPTCHA/Challenge (`DEC-002`, `DEC-004`):**
+   - Busca sob demanda (`live=auto|force`, `q_override`) que reutiliza cache local fresco (`< 24h`) e reconcilia resultados via `compute_title_match_confidence`: correspondências com `confidence >= 0.85` são persistidas em `ExternalRelease` (alimentando `has_media` e `media_sources`), enquanto `0.60 <= confidence < 0.85` são exibidas apenas como `approx_matches` efêmeros sem poluir `data/sources.db`.
+   - Circuit breaker de 2 níveis (por instância e cooldown de 60s por host compartilhado) e banner `44×44px` de desafio manual (`challenge_url`) em [TorrentModal.tsx](file:///home/loupan/projetosVS/tv-pirata/src/frontend/src/components/TorrentModal.tsx) para fontes bloqueadas por Cloudflare/reCAPTCHA.
+3. **Deshardcoding Total de Fontes & Gerenciador Visual (`DEC-005`, `DEC-006`):**
+   - Facetas e filtros SQL dinâmicos em [discovery_engine.py](file:///home/loupan/projetosVS/tv-pirata/src/backend/repositories/discovery_engine.py) e [ExplorerView.tsx](file:///home/loupan/projetosVS/tv-pirata/src/frontend/src/components/ExplorerView.tsx), e gerenciador `+ Adicionar Fonte` / `Config` / `Testar` em [StatusConfigView.tsx](file:///home/loupan/projetosVS/tv-pirata/src/frontend/src/components/StatusConfigView.tsx).
+   - Suíte hermética ampliada para **72 testes aprovados** ([test_source_plugins_contract.py](file:///home/loupan/projetosVS/tv-pirata/tests/integration/test_source_plugins_contract.py)) e `ADR-013` arquivada (`16/16` — [ADR-013-ER.md](file:///home/loupan/projetosVS/tv-pirata/docs/adr/ADR-013-ER.md)).
+
+---
+
+## 🚀 Consolidação UI/UX & Multi-Fonte — ADR-012 (Branch `UI-UX`, 2026-11-17)
+
+### 🌟 Destaques Executivos e Evolução Arquitetural (`ADR-012`)
+1. **Explorar Unificado em Modo Adaptativo (`DEC-001`, `DEC-005`):**
+   - Fusão das antigas abas **Descobrir** e **Explorar Universo** na jornada única **Explorar** (`Navbar.tsx` com 4 abas principais + botão dedicado de Configurações): estado ocioso com `HeroBanner`, barra de Atalhos Rápidos, **Roleta de Descoberta** (3 escolhas contrastantes) e carrosséis curados, colapsando o Hero ao digitar ou ativar filtros.
+   - Motor híbrido com accordion top-10 gêneros (`show_all_genres`), `debounce 350ms`, `RequestAbortChannel` (`AbortController`), barra de progresso linear não-destrutiva e botão explícito **Aplicar Filtros** (com toggle opcional **Auto-aplicar**).
+2. **Camada Multi-Fonte `Fontes de Dados` & `MediaBadge` (`DEC-002`):**
+   - Evolução de `Catálogo EZTV` para **Fontes de Dados** (`SourcesView.tsx`), respaldada por `sources_metadata` (`ExternalSourceRecord` e `ExternalRelease` em `data/sources.db`), `SourcesRegistryService` (`eztv`, `yify`, `1337x`) e endpoints `/api/sources/{summary,releases,catalog,sync}` com retrocompatibilidade `/api/catalog/*` e `/api/torrents/*`.
+   - Substituição de `EztvBadge.tsx` por [MediaBadge.tsx](file:///home/loupan/projetosVS/tv-pirata/src/frontend/src/components/MediaBadge.tsx) (abaixo da nota IMDb) e generalização de `TorrentModal.tsx` para abas por provedor (magnets + links externos).
+3. **Central `Status, Sincronização & Config` & Preferências Híbridas (`DEC-003`):**
+   - Nova tela [StatusConfigView.tsx](file:///home/loupan/projetosVS/tv-pirata/src/frontend/src/components/StatusConfigView.tsx) acessível por botão `44×44px` + indicador de saúde na barra superior, concentrando controles Dual-SSOT (`mainstream.db` + `sources.db`) e preferências persistidas em `localStorage` + `GET`/`PUT /api/explore/preferences` (`sync_state`).
+4. **`ShowCard` Interativo Responsivo & WCAG 2.2 AA (`DEC-004`, `DEC-006`):**
+   - Empilhamento vertical de **todos** os `ProviderBadge`s acima da `StatusBadge` (`>= 190px`) com salvaguarda `1 + N` abaixo de `190px` (`375px` mobile), `MediaBadge` abaixo da nota IMDb, badges clicáveis configuráveis (`stopPropagation()` + `aria-label` dinâmico), botão rápido expansível `44×44px`, `:focus-visible` e `@media (prefers-reduced-motion: reduce)`.
+   - Suíte hermética ampliada para **69 testes aprovados** (`test_sources_and_preferences_api.py`), `ruff check` limpo, `tsc --noEmit` + `vite build` compilados e `ADR-012` arquivada (`18/18` — [ADR-012-ER.md](file:///home/loupan/projetosVS/tv-pirata/docs/adr/ADR-012-ER.md)).
+
+---
+
 ## 🚀 Release v0.7.0 — Consolidação Dual-SSOT (`mainstream.db` & `sources.db`), Busca Bilíngue FTS5, Taxonomia Canônica e Refatoração do Motor de Filtros (2026-11-17)
 
 ### 🌟 Destaques Executivos e Valor de Produto

@@ -7,31 +7,69 @@ import {
   CatalogShow,
   CatalogStats,
   CollectionRecord,
+  DossierSeason,
+  DossierSeasonMeta,
   ExploreWorksResponse,
+  HydrationPipelineStatus,
+  IMDbSyncJobStatus,
   MediaWorkDossier,
   PersonDossier,
   PersonSummary,
+  RefreshDiffReport,
   ReleaseNotification,
   SchedulerTelemetry,
   SharedCollaborationResponse,
   ShowProgress,
   ShowRecord,
+  SourceAdapterMetadata,
+  SourceReleasesResponse,
+  SourcesCatalogResponse,
+  SourcesSummaryResponse,
+  SyncRecipeMode,
+  ExternalSourceSummary,
   TagRecord,
   TorrentRelease,
   UnifiedShow,
   UnreadNotificationCount,
+  UserExplorePreferences,
+  UserTitleState,
+  UserWorkStatus,
+  YifyMovieEnrichment,
 } from "../types";
 
 const BASE_URL = "/api";
 
+export function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "AbortError";
+}
+
+export class RequestAbortChannel {
+  private controller: AbortController | null = null;
+
+  nextSignal(): AbortSignal {
+    if (this.controller) {
+      this.controller.abort();
+    }
+    this.controller = new AbortController();
+    return this.controller.signal;
+  }
+
+  abort(): void {
+    if (this.controller) {
+      this.controller.abort();
+      this.controller = null;
+    }
+  }
+}
+
 async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
   const url = `${BASE_URL}${endpoint}`;
   const response = await fetch(url, {
+    ...options,
     headers: {
       "Content-Type": "application/json",
       ...options.headers,
     },
-    ...options,
   });
 
   if (!response.ok) {
@@ -71,7 +109,8 @@ export const api = {
         sort_by?: string;
         page?: number;
         page_size?: number;
-      } = {}
+      } = {},
+      options: { signal?: AbortSignal } = {}
     ) => {
       const query = new URLSearchParams();
       Object.entries(params).forEach(([k, v]) => {
@@ -79,10 +118,74 @@ export const api = {
           query.append(k, String(v));
         }
       });
-      return request<ExploreWorksResponse>(`/explore/works?${query.toString()}`);
+      return request<ExploreWorksResponse>(`/explore/works?${query.toString()}`, {
+        signal: options.signal,
+      });
     },
-    getWorkDossier: (workId: number | string) =>
-      request<MediaWorkDossier>(`/explore/works/${encodeURIComponent(String(workId))}`),
+    getPreferences: () => request<UserExplorePreferences>("/explore/preferences"),
+    updatePreferences: (prefs: UserExplorePreferences) =>
+      request<UserExplorePreferences>("/explore/preferences", {
+        method: "PUT",
+        body: JSON.stringify(prefs),
+      }),
+    getFeed: (
+      sessionSeed: string,
+      rouletteScope: "all" | "movie" | "tv_show" | "with_media" = "all",
+      rouletteSpin = 0,
+      options: { signal?: AbortSignal } = {}
+    ) => {
+      const q = new URLSearchParams({
+        session_seed: sessionSeed,
+        roulette_scope: rouletteScope,
+        roulette_spin: String(rouletteSpin),
+      });
+      return request<import("../types").DiscoveryFeedResponse>(
+        `/explore/feed?${q.toString()}`,
+        { signal: options.signal }
+      );
+    },
+    recordImpressions: (imdbIds: string[], surface: "hero" | "roulette" = "hero") =>
+      request<{ recorded: number; active_buffer: number }>("/explore/impressions", {
+        method: "POST",
+        body: JSON.stringify({ imdb_ids: imdbIds, surface }),
+      }),
+    getWorkDossier: (workId: number | string, options: { signal?: AbortSignal } = {}) =>
+      request<MediaWorkDossier>(`/explore/works/${encodeURIComponent(String(workId))}`, {
+        signal: options.signal,
+      }),
+    getWorkSeasonEpisodes: (
+      workId: number | string,
+      seasonNum: number,
+      hydrate = false,
+      options: { signal?: AbortSignal } = {}
+    ) =>
+      request<{
+        imdb_id: string;
+        season: DossierSeason;
+        seasons_meta: DossierSeasonMeta[];
+      }>(
+        `/explore/works/${encodeURIComponent(String(workId))}/seasons/${seasonNum}?hydrate=${
+          hydrate ? "true" : "false"
+        }`,
+        { signal: options.signal }
+      ),
+    deepRefreshWork: (workId: number | string, force = false) =>
+      request<{ dossier: MediaWorkDossier | null; diff: RefreshDiffReport }>(
+        `/explore/works/${encodeURIComponent(String(workId))}/deep-refresh?force=${
+          force ? "true" : "false"
+        }`,
+        { method: "POST" }
+      ),
+    fetchWorkPtbr: (workId: number | string) =>
+      request<{
+        found: boolean;
+        imdb_id?: string | null;
+        synopsis_ptbr?: string | null;
+        title_ptbr?: string | null;
+        source?: string | null;
+      }>(`/explore/works/${encodeURIComponent(String(workId))}/fetch-ptbr`, {
+        method: "POST",
+      }),
     getPeople: (q?: string, department?: string) => {
       const query = new URLSearchParams();
       if (q) query.append("q", q);
@@ -143,11 +246,76 @@ export const api = {
       }>(`/explore/update-mainstream?mode=${encodeURIComponent(mode)}&limit=${limit}`, {
         method: "POST",
       }),
+    hydration: {
+      getStatus: () => request<HydrationPipelineStatus>("/explore/hydration/status"),
+      start: (
+        scope: "all" | "sources" | "metadata" = "all",
+        targetProvider?: string | null,
+        metadataMode: "pending" | "missing_synopsis_ptbr" = "pending",
+        runMode: "novidades" | "varredura" = "novidades"
+      ) => {
+        const q = new URLSearchParams({
+          scope,
+          metadata_mode: metadataMode,
+          run_mode: runMode,
+        });
+        if (targetProvider) q.set("target_provider", targetProvider);
+        return request<HydrationPipelineStatus>(`/explore/hydration/start?${q.toString()}`, {
+          method: "POST",
+        });
+      },
+      updateConfig: (payload: {
+        sweep_min_votes?: number;
+        sweep_enabled_sources?: string[];
+        recent_pages_per_source?: number;
+      }) =>
+        request<HydrationPipelineStatus>("/explore/hydration/config", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        }),
+      pause: () =>
+        request<HydrationPipelineStatus>("/explore/hydration/pause", { method: "POST" }),
+      step: (
+        scope: "all" | "sources" | "metadata" = "all",
+        targetProvider?: string | null,
+        metadataMode: "pending" | "missing_synopsis_ptbr" = "pending"
+      ) => {
+        const q = new URLSearchParams({ scope, metadata_mode: metadataMode });
+        if (targetProvider) q.set("target_provider", targetProvider);
+        return request<{ status: HydrationPipelineStatus; step_telemetry: Record<string, any> }>(
+          `/explore/hydration/step?${q.toString()}`,
+          { method: "POST" }
+        );
+      },
+      resetCursor: (target = "all") =>
+        request<HydrationPipelineStatus>(
+          `/explore/hydration/reset-cursor?target=${encodeURIComponent(target)}`,
+          { method: "POST" }
+        ),
+      skipRecent: (sourceKey: string) =>
+        request<HydrationPipelineStatus>(
+          `/explore/hydration/sources/${encodeURIComponent(sourceKey)}/skip-recent`,
+          { method: "POST" }
+        ),
+    },
+    imdb: {
+      getStatus: () => request<IMDbSyncJobStatus>("/explore/imdb/status"),
+      sync: (includeEpisodes = false) =>
+        request<IMDbSyncJobStatus>(
+          `/explore/imdb/sync?include_episodes=${includeEpisodes ? "true" : "false"}`,
+          { method: "POST" }
+        ),
+      reindexFts: () =>
+        request<IMDbSyncJobStatus>("/explore/imdb/reindex-fts", { method: "POST" }),
+    },
   },
 
   discovery: {
     getTrending: () => request<UnifiedShow[]>("/discovery/trending"),
-    search: (q: string) => request<UnifiedShow[]>(`/discovery/search?q=${encodeURIComponent(q)}`),
+    search: (q: string, options: { signal?: AbortSignal } = {}) =>
+      request<UnifiedShow[]>(`/discovery/search?q=${encodeURIComponent(q)}`, {
+        signal: options.signal,
+      }),
     getShowDetails: (id: number, provider?: string, imdbId?: string) => {
       const query = new URLSearchParams();
       if (provider) query.append("provider", provider);
@@ -157,8 +325,170 @@ export const api = {
     },
   },
 
+  sources: {
+    getAdapters: () =>
+      request<{ adapters: SourceAdapterMetadata[]; load_errors: Record<string, string> }>(
+        "/sources/adapters"
+      ),
+    getSummary: () => request<SourcesSummaryResponse>("/sources/summary"),
+    createSource: (payload: Record<string, any>) =>
+      request<ExternalSourceSummary>("/sources", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+    updateSource: (sourceKey: string, payload: Record<string, any>) =>
+      request<ExternalSourceSummary>(`/sources/${encodeURIComponent(sourceKey)}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }),
+    deleteSource: (sourceKey: string) =>
+      request<{ status: string; source_key: string }>(
+        `/sources/${encodeURIComponent(sourceKey)}`,
+        { method: "DELETE" }
+      ),
+    testSource: (sourceKey: string) =>
+      request<{
+        source_key: string;
+        adapter_key: string;
+        status: string;
+        releases_found?: number;
+        message?: string | null;
+        challenge_url?: string | null;
+        latency_ms: number;
+      }>(`/sources/${encodeURIComponent(sourceKey)}/test`, { method: "POST" }),
+    getReleases: (
+      imdbId: string,
+      source?: string,
+      options: {
+        signal?: AbortSignal;
+        includeLive?: boolean;
+        live?: "auto" | "cache" | "force";
+        qOverride?: string;
+        title?: string;
+        year?: number;
+      } = {}
+    ) => {
+      const query = new URLSearchParams({ imdb_id: imdbId });
+      if (source && source !== "all") query.append("source", source);
+      if (options.includeLive !== undefined) {
+        query.append("include_live", String(options.includeLive));
+      }
+      if (options.live) query.append("live", options.live);
+      if (options.qOverride) query.append("q_override", options.qOverride);
+      if (options.title) query.append("title", options.title);
+      if (options.year) query.append("year", String(options.year));
+      return request<SourceReleasesResponse>(`/sources/releases?${query.toString()}`, {
+        signal: options.signal,
+      });
+    },
+    getCatalog: (
+      params: {
+        source?: string;
+        search?: string;
+        genre?: string;
+        min_seeds?: number;
+        sort_by?: string;
+        page?: number;
+        page_size?: number;
+      } = {},
+      options: { signal?: AbortSignal } = {}
+    ) => {
+      const query = new URLSearchParams();
+      if (params.source && params.source !== "all") query.append("source", params.source);
+      if (params.search) query.append("search", params.search);
+      if (params.genre) query.append("genre", params.genre);
+      if (params.min_seeds !== undefined) query.append("min_seeds", String(params.min_seeds));
+      if (params.sort_by) query.append("sort_by", params.sort_by);
+      if (params.page) query.append("page", String(params.page));
+      if (params.page_size) query.append("page_size", String(params.page_size));
+      return request<SourcesCatalogResponse>(`/sources/catalog?${query.toString()}`, {
+        signal: options.signal,
+      });
+    },
+    sync: (
+      source = "eztv",
+      pages = 5,
+      enrich = true,
+      opts: {
+        mode?: SyncRecipeMode;
+        quality?: string;
+        minimum_rating?: number;
+        sort_by?: string;
+        min_seeds_floor?: number;
+        prune_after?: boolean;
+      } = {}
+    ) => {
+      const q = new URLSearchParams({
+        source,
+        pages: String(pages),
+        enrich: String(enrich),
+      });
+      if (opts.mode) q.append("mode", opts.mode);
+      if (opts.quality && opts.quality !== "All") q.append("quality", opts.quality);
+      if (opts.minimum_rating && opts.minimum_rating > 0) {
+        q.append("minimum_rating", String(opts.minimum_rating));
+      }
+      if (opts.sort_by) q.append("sort_by", opts.sort_by);
+      if (opts.min_seeds_floor !== undefined) {
+        q.append("min_seeds_floor", String(opts.min_seeds_floor));
+      }
+      if (opts.prune_after !== undefined) {
+        q.append("prune_after", String(opts.prune_after));
+      }
+      return request<{ status: string; mode?: string; prune?: any; results: Record<string, any> }>(
+        `/sources/sync?${q.toString()}`,
+        { method: "POST" }
+      );
+    },
+    prune: (source = "all", minSeedsFloor = 1) => {
+      const q = new URLSearchParams({
+        source,
+        min_seeds_floor: String(minSeedsFloor),
+        max_zero_seed_hours: "0",
+      });
+      return request<{ status: string; removed_releases: number }>(
+        `/sources/prune?${q.toString()}`,
+        { method: "POST" }
+      );
+    },
+    liveIngest: (query: string, source = "all", limit = 20) => {
+      const q = new URLSearchParams({
+        q: query,
+        source,
+        limit: String(limit),
+      });
+      return request<{
+        status: string;
+        query: string;
+        ingested_count: number;
+        matched_imdb_ids: string[];
+        diagnostics: Record<string, any>;
+      }>(`/sources/live-ingest?${q.toString()}`, { method: "POST" });
+    },
+    getYifyEnrichment: (imdbId: string, options: { signal?: AbortSignal } = {}) =>
+      request<YifyMovieEnrichment>(
+        `/sources/yify/enrichment/${encodeURIComponent(imdbId)}`,
+        { signal: options.signal }
+      ),
+  },
+
   library: {
     getShows: () => request<ShowRecord[]>("/library/shows"),
+    getStates: () => request<Record<string, UserTitleState>>("/library/states"),
+    updateWorkState: (
+      imdbId: string,
+      payload: {
+        in_library?: boolean;
+        is_favorite?: boolean;
+        user_status?: UserWorkStatus;
+        mark_all_episodes?: boolean;
+        title?: string;
+      }
+    ) =>
+      request<UserTitleState>(`/library/works/${encodeURIComponent(imdbId)}/state`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
     saveShow: (show: UnifiedShow) =>
       request<ShowRecord>("/library/shows", {
         method: "POST",
@@ -182,10 +512,44 @@ export const api = {
         `/watches/episodes/${episodeId}/toggle`,
         { method: "POST" }
       ),
+    toggleEpisodeByImdb: (
+      imdbId: string,
+      seasonNum: number,
+      episodeNum: number,
+      isWatched?: boolean
+    ) =>
+      request<{
+        imdb_id: string;
+        season_number: number;
+        episode_number: number;
+        episode_id: number;
+        is_watched: boolean;
+        user_state: UserTitleState;
+      }>(
+        `/watches/works/${encodeURIComponent(imdbId)}/episodes/${seasonNum}/${episodeNum}/toggle`,
+        {
+          method: "POST",
+          body: JSON.stringify(isWatched !== undefined ? { is_watched: isWatched } : {}),
+        }
+      ),
+    watchSeasonByImdb: (imdbId: string, seasonNum: number, watched = true) =>
+      request<{
+        imdb_id: string;
+        season_number: number;
+        is_watched: boolean;
+        updated_episodes: number;
+        user_state: UserTitleState;
+      }>(`/watches/works/${encodeURIComponent(imdbId)}/seasons/${seasonNum}/watch-all`, {
+        method: "POST",
+        body: JSON.stringify({ is_watched: watched }),
+      }),
     watchAllSeason: (seasonId: number, watched = true) =>
-      request<{ status: string; season_id: number; episodes_updated: number }>(
-        `/watches/seasons/${seasonId}/watch-all?watched=${watched}`,
-        { method: "POST" }
+      request<{ status: string; season_id: number; updated_episodes: number }>(
+        `/watches/seasons/${seasonId}/watch-all`,
+        {
+          method: "POST",
+          body: JSON.stringify({ is_watched: watched }),
+        }
       ),
     getShowProgress: (showId: number) =>
       request<ShowProgress>(`/watches/shows/${showId}/progress`),
