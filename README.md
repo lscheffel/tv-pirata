@@ -1,11 +1,11 @@
 # TV Pirata 🏴‍☠️
 
-[![Version](https://img.shields.io/badge/version-v0.7.0-red.svg)](#)
+[![Version](https://img.shields.io/badge/version-v0.8.0-red.svg)](#)
 [![Status](https://img.shields.io/badge/status-active-success.svg)](#)
 [![Python](https://img.shields.io/badge/python-3.14+-blue.svg)](#)
 [![Frontend](https://img.shields.io/badge/frontend-React%2019%20%2B%20Tailwind-38bdf8.svg)](#)
 [![Backend](https://img.shields.io/badge/backend-FastAPI%20%2B%20SQLModel-009688.svg)](#)
-[![Tests](https://img.shields.io/badge/tests-79%20passing-brightgreen.svg)](#)
+[![Tests](https://img.shields.io/badge/tests-95%20passing-brightgreen.svg)](#)
 [![Governance](https://img.shields.io/badge/governance-SynPraxis%20SOTA-purple.svg)](#)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](#)
 

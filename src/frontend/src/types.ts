@@ -20,6 +20,35 @@ export interface UnifiedSeason {
   episodes: UnifiedEpisode[];
 }
 
+export type UserWorkStatus =
+  | "unwatched"
+  | "plan_to_watch"
+  | "watching"
+  | "completed"
+  | "paused"
+  | "abandoned";
+
+export interface UserTitleState {
+  imdb_id: string;
+  show_record_id?: number | null;
+  in_library: boolean;
+  is_favorite: boolean;
+  user_status: UserWorkStatus;
+  watched_episodes_count?: number;
+  total_episodes_count?: number;
+}
+
+export interface RefreshDiffReport {
+  imdb_id: string;
+  force: boolean;
+  fields_updated: string[];
+  episodes_updated: number;
+  sources_count: number;
+  releases_found: number;
+  imdb_scrape_status: string;
+  warnings: string[];
+}
+
 export interface UnifiedShow {
   id: number;
   tmdb_id?: number;
@@ -31,8 +60,17 @@ export interface UnifiedShow {
   poster_url?: string;
   backdrop_url?: string;
   rating: number;
+  vote_count?: number;
   genres: string[];
   first_air_date?: string;
+  runtime_minutes?: number | null;
+  origin_country?: string | null;
+  original_language?: string | null;
+  directors?: string[];
+  top_cast?: string[];
+  trailer_url?: string | null;
+  content_rating?: string | null;
+  work_type?: string;
   status?: string;
   network?: string | null;
   streaming_providers?: string[];
@@ -76,7 +114,7 @@ export interface CollectionRecord {
 
 export interface ShowRecord {
   id: number;
-  tmdb_id: number;
+  tmdb_id?: number | null;
   tvmaze_id?: number | null;
   imdb_id?: string | null;
   title: string;
@@ -88,7 +126,9 @@ export interface ShowRecord {
   genres: string;
   first_air_date?: string | null;
   status?: string | null;
-  user_status: "plan_to_watch" | "watching" | "completed" | "abandoned" | "paused";
+  user_status: UserWorkStatus;
+  is_favorite?: boolean;
+  in_library?: boolean;
   created_at: string;
   updated_at: string;
   tags?: TagRecord[];
@@ -315,6 +355,7 @@ export interface ExplicitRelationEntry {
 
 export interface SimilarWorkEntry {
   id: number;
+  imdb_id?: string | null;
   title: string;
   original_title?: string | null;
   work_type: string;
@@ -324,6 +365,35 @@ export interface SimilarWorkEntry {
   genres: string[];
   similarity_score: number;
   similarity_reasons: string[];
+}
+
+export interface DossierSeasonMeta {
+  season_number: number;
+  name: string;
+  episode_count: number;
+  watched_count: number;
+}
+
+export interface DossierEpisode {
+  id?: number | null;
+  episode_imdb_id?: string | null;
+  season_number: number;
+  episode_number: number;
+  title: string;
+  overview: string;
+  air_date?: string | null;
+  runtime_minutes?: number | null;
+  rating?: number;
+  is_watched?: boolean;
+  is_available?: boolean;
+}
+
+export interface DossierSeason {
+  season_number: number;
+  name: string;
+  episode_count: number;
+  watched_count: number;
+  episodes: DossierEpisode[];
 }
 
 export interface CalendarEventItem {
@@ -345,6 +415,17 @@ export interface CalendarEventItem {
 }
 
 export interface MediaWorkDossier extends MediaWorkSummary {
+  synopsis_ptbr?: string | null;
+  synopsis_en?: string | null;
+  countries_list?: string[];
+  languages_list?: string[];
+  trailer_url?: string | null;
+  content_rating?: string | null;
+  updated_at?: string | null;
+  user_state?: UserTitleState;
+  seasons_paginated?: boolean;
+  seasons_meta?: DossierSeasonMeta[];
+  seasons?: DossierSeason[];
   external_identifiers: ExternalIdEntry[];
   provenance: DataProvenanceEntry[];
   credits: WorkCreditEntry[];

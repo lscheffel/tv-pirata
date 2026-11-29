@@ -41,7 +41,14 @@ from src.backend.models.catalog_domain import (
     WorkCredit,
     WorkRelation,
 )
-from src.backend.models.db import CatalogShow, ShowRecord
+from src.backend.models.db import (
+    CatalogShow,
+    EpisodeRecord,
+    EpisodeWatchRecord,
+    LocalMediaRecord,
+    SeasonRecord,
+    ShowRecord,
+)
 from src.backend.models.eztv_db import EZTVEpisodeCatalog, EZTVShow
 from src.backend.models.sources_db import ExternalRelease
 from src.backend.models.unified import UnifiedEpisode, UnifiedSeason, UnifiedShow
@@ -898,8 +905,9 @@ class DiscoveryEngineRepository:
             if sr.imdb_id:
                 norm = EntityResolutionService.normalize_imdb_id(sr.imdb_id)
                 if norm:
-                    saved_library_map[norm] = sr.user_status
-                    if sr.user_status in ("completed", "watching"):
+                    if sr.in_library:
+                        saved_library_map[norm] = sr.user_status
+                    if sr.user_status in ("completed", "watching", "abandoned", "dropped"):
                         watched_imdbs.append(norm)
 
         if work_types:
@@ -1547,9 +1555,16 @@ class DiscoveryEngineRepository:
                     episode_number=e_num,
                     title=(ez_match.title if ez_match and ez_match.title else ie.title)
                     or f"Episódio {e_num}",
-                    overview=(ez_match.summary if ez_match and ez_match.summary else "") or "",
-                    air_date=(ez_match.airdate if ez_match and ez_match.airdate else None)
-                    or (str(ie.start_year) if ie.start_year else None),
+                    overview=(
+                        ie.overview
+                        or (ez_match.summary if ez_match and ez_match.summary else "")
+                        or ""
+                    ),
+                    air_date=(
+                        ie.air_date
+                        or (ez_match.airdate if ez_match and ez_match.airdate else None)
+                        or (str(ie.start_year) if ie.start_year else None)
+                    ),
                     rating=float(ie.rating_score or (ez_match.rating if ez_match else 0.0) or 0.0),
                 )
             )
@@ -1822,10 +1837,11 @@ class DiscoveryEngineRepository:
             if sr.imdb_id:
                 norm_imdb = EntityResolutionService.normalize_imdb_id(sr.imdb_id)
                 if norm_imdb:
-                    saved_library_map[norm_imdb] = sr.user_status
-                    if sr.user_status in ("completed", "watching"):
+                    if sr.in_library:
+                        saved_library_map[norm_imdb] = sr.user_status
+                    if sr.user_status in ("completed", "watching", "abandoned", "dropped"):
                         watched_imdb_ids.add(norm_imdb)
-            if sr.tmdb_id and sr.user_status in ("completed", "watching"):
+            if sr.tmdb_id and sr.user_status in ("completed", "watching", "abandoned", "dropped"):
                 watched_tmdb_ids.add(sr.tmdb_id)
 
         # Parse filter tokens
@@ -2144,13 +2160,222 @@ class DiscoveryEngineRepository:
         }
 
     @classmethod
-    def _get_imdb_work_dossier(
+    def _build_dossier_seasons_payload(
+        cls,
+        session: Session,
+        show_imdb_id: str,
+        eztv_session: Optional[Session] = None,
+        ez_show_id: Optional[int] = None,
+        *,
+        target_season: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """Build seasons & episodes payload with <=300 inline vs >300 paginated (DEC-002)."""
+        norm_imdb = EntityResolutionService.normalize_imdb_id(show_imdb_id) or show_imdb_id
+
+        # Load user watch state & SMB availability from ShowRecord/SeasonRecord/EpisodeRecord
+        watched_se: set[tuple[int, int]] = set()
+        ep_id_by_se: dict[tuple[int, int], int] = {}
+        smb_avail_se: set[tuple[int, int]] = set()
+        sr = session.exec(select(ShowRecord).where(ShowRecord.imdb_id == norm_imdb)).first()
+        if sr and sr.id is not None:
+            s_rows = list(
+                session.exec(select(SeasonRecord).where(SeasonRecord.show_id == sr.id)).all()
+            )
+            s_id_to_num = {s.id: s.season_number for s in s_rows if s.id is not None}
+            if s_id_to_num:
+                ep_rows = list(
+                    session.exec(
+                        select(EpisodeRecord).where(
+                            col(EpisodeRecord.season_id).in_(list(s_id_to_num.keys()))
+                        )
+                    ).all()
+                )
+                ep_id_to_se: dict[int, tuple[int, int]] = {}
+                for er in ep_rows:
+                    s_n = s_id_to_num.get(er.season_id)
+                    if s_n is not None and er.id is not None:
+                        se_key = (s_n, er.episode_number)
+                        ep_id_by_se[se_key] = er.id
+                        ep_id_to_se[er.id] = se_key
+                if ep_id_to_se:
+                    for wr in session.exec(
+                        select(EpisodeWatchRecord).where(
+                            col(EpisodeWatchRecord.episode_id).in_(list(ep_id_to_se.keys())),
+                            EpisodeWatchRecord.is_watched == True,  # noqa: E712
+                        )
+                    ).all():
+                        if wr.episode_id in ep_id_to_se:
+                            watched_se.add(ep_id_to_se[wr.episode_id])
+                    for mr in session.exec(
+                        select(LocalMediaRecord).where(
+                            col(LocalMediaRecord.episode_id).in_(list(ep_id_to_se.keys())),
+                            LocalMediaRecord.is_available == True,  # noqa: E712
+                        )
+                    ).all():
+                        if mr.episode_id in ep_id_to_se:
+                            smb_avail_se.add(ep_id_to_se[mr.episode_id])
+
+        # Load EZTV episode map if present
+        eztv_ep_map: dict[tuple[int, int], EZTVEpisodeCatalog] = {}
+        if eztv_session is not None and ez_show_id:
+            try:
+                ez_stmt = select(EZTVEpisodeCatalog).where(EZTVEpisodeCatalog.show_id == ez_show_id)
+                if target_season is not None:
+                    ez_stmt = ez_stmt.where(EZTVEpisodeCatalog.season == target_season)
+                for ee in eztv_session.exec(ez_stmt).all():
+                    s_n = int(ee.season or 0)
+                    e_n = int(ee.episode or 0)
+                    if s_n > 0 and e_n > 0:
+                        eztv_ep_map[(s_n, e_n)] = ee
+            except Exception:
+                pass
+
+        # Count episodes per season in IMDbEpisodeCatalog
+        season_counts_rows = list(
+            session.exec(
+                select(
+                    IMDbEpisodeCatalog.season,
+                    func.count(IMDbEpisodeCatalog.episode_imdb_id),
+                )
+                .where(
+                    IMDbEpisodeCatalog.show_imdb_id == show_imdb_id,
+                    col(IMDbEpisodeCatalog.season) > 0,
+                    col(IMDbEpisodeCatalog.episode) > 0,
+                )
+                .group_by(IMDbEpisodeCatalog.season)
+                .order_by(col(IMDbEpisodeCatalog.season).asc())
+            ).all()
+        )
+        season_counts: dict[int, int] = {
+            int(s_n): int(cnt) for s_n, cnt in season_counts_rows if s_n and int(s_n) > 0
+        }
+        if not season_counts and eztv_ep_map:
+            for s_n, _ in eztv_ep_map:
+                season_counts[s_n] = season_counts.get(s_n, 0) + 1
+
+        total_episodes = sum(season_counts.values())
+        seasons_paginated = total_episodes > 300
+        sorted_season_nums = sorted(season_counts.keys())
+
+        seasons_meta = [
+            {
+                "season_number": s_n,
+                "name": f"Temporada {s_n}",
+                "episode_count": season_counts[s_n],
+                "watched_count": sum(1 for (ws, _) in watched_se if ws == s_n),
+            }
+            for s_n in sorted_season_nums
+        ]
+
+        if target_season is not None:
+            fetch_seasons = [target_season]
+        elif not sorted_season_nums:
+            fetch_seasons = []
+        elif seasons_paginated:
+            fetch_seasons = [sorted_season_nums[0]]
+        else:
+            fetch_seasons = sorted_season_nums
+
+        seasons_out: list[dict[str, Any]] = []
+        if fetch_seasons:
+            ep_stmt = (
+                select(IMDbEpisodeCatalog)
+                .where(
+                    IMDbEpisodeCatalog.show_imdb_id == show_imdb_id,
+                    col(IMDbEpisodeCatalog.season).in_(fetch_seasons),
+                    col(IMDbEpisodeCatalog.episode) > 0,
+                )
+                .order_by(
+                    col(IMDbEpisodeCatalog.season).asc(),
+                    col(IMDbEpisodeCatalog.episode).asc(),
+                )
+            )
+            cat_eps = list(session.exec(ep_stmt).all())
+            grouped: dict[int, list[dict[str, Any]]] = {s_n: [] for s_n in fetch_seasons}
+
+            if cat_eps:
+                for ie in cat_eps:
+                    s_n = int(ie.season or 0)
+                    e_n = int(ie.episode or 0)
+                    if s_n <= 0 or e_n <= 0:
+                        continue
+                    ez_m = eztv_ep_map.get((s_n, e_n))
+                    se_key = (s_n, e_n)
+                    grouped.setdefault(s_n, []).append(
+                        {
+                            "id": ep_id_by_se.get(se_key),
+                            "episode_imdb_id": ie.episode_imdb_id,
+                            "season_number": s_n,
+                            "episode_number": e_n,
+                            "title": (
+                                ie.title
+                                if (ie.title and not ie.title.lower().startswith("episode #"))
+                                else (ez_m.title if ez_m and ez_m.title else ie.title)
+                            )
+                            or f"Episódio {e_n}",
+                            "overview": ie.overview
+                            or (ez_m.summary if ez_m and ez_m.summary else "")
+                            or "",
+                            "air_date": ie.air_date
+                            or (ez_m.airdate if ez_m and ez_m.airdate else None)
+                            or (str(ie.start_year) if ie.start_year else None),
+                            "runtime_minutes": ie.runtime_minutes,
+                            "rating": float(
+                                ie.rating_score or (ez_m.rating if ez_m else 0.0) or 0.0
+                            ),
+                            "is_watched": se_key in watched_se,
+                            "is_available": se_key in smb_avail_se,
+                        }
+                    )
+            elif eztv_ep_map:
+                for (s_n, e_n), ee in sorted(eztv_ep_map.items()):
+                    if s_n not in fetch_seasons:
+                        continue
+                    se_key = (s_n, e_n)
+                    grouped.setdefault(s_n, []).append(
+                        {
+                            "id": ep_id_by_se.get(se_key) or ee.id,
+                            "episode_imdb_id": None,
+                            "season_number": s_n,
+                            "episode_number": e_n,
+                            "title": ee.title or f"Episódio {e_n}",
+                            "overview": ee.summary or "",
+                            "air_date": ee.airdate,
+                            "runtime_minutes": None,
+                            "rating": float(ee.rating or 0.0),
+                            "is_watched": se_key in watched_se,
+                            "is_available": se_key in smb_avail_se,
+                        }
+                    )
+
+            for s_n in fetch_seasons:
+                eps_l = grouped.get(s_n, [])
+                seasons_out.append(
+                    {
+                        "season_number": s_n,
+                        "name": f"Temporada {s_n}",
+                        "episode_count": season_counts.get(s_n, len(eps_l)),
+                        "watched_count": sum(1 for (ws, _) in watched_se if ws == s_n),
+                        "episodes": eps_l,
+                    }
+                )
+
+        return {
+            "total_episodes": total_episodes,
+            "seasons_paginated": seasons_paginated,
+            "seasons_meta": seasons_meta,
+            "seasons": seasons_out,
+        }
+
+    @classmethod
+    def get_work_season_episodes(
         cls,
         session: Session,
         work_identifier: int | str,
+        season_number: int,
         eztv_session: Optional[Session] = None,
     ) -> Optional[dict[str, Any]]:
-        """Build complete dossier from IMDbCatalogShow + IMDbEpisodeCatalog in mainstream.db."""
+        """Retrieve a single season's episode list on-demand for >300 episode series (DEC-002)."""
         row: Optional[IMDbCatalogShow] = None
         ident_str = str(work_identifier).strip()
         if ident_str.lower().startswith("tt"):
@@ -2166,9 +2391,69 @@ class DiscoveryEngineRepository:
         if row is None:
             return None
 
+        eztv_by_imdb, _ = cls.build_eztv_lookup_index(eztv_session)
+        norm_imdb = EntityResolutionService.normalize_imdb_id(row.imdb_id)
+        ez_show_id = (
+            row.eztv_id
+            if row.has_eztv and row.eztv_id
+            else (eztv_by_imdb.get(norm_imdb) if norm_imdb else None)
+        )
+        payload = cls._build_dossier_seasons_payload(
+            session,
+            row.imdb_id,
+            eztv_session=eztv_session,
+            ez_show_id=ez_show_id,
+            target_season=season_number,
+        )
+        season_obj = (
+            payload["seasons"][0]
+            if payload["seasons"]
+            else {
+                "season_number": season_number,
+                "name": f"Temporada {season_number}",
+                "episode_count": 0,
+                "watched_count": 0,
+                "episodes": [],
+            }
+        )
+        return {
+            "imdb_id": row.imdb_id,
+            "season": season_obj,
+            "seasons_meta": payload["seasons_meta"],
+        }
+
+    @classmethod
+    def _get_imdb_work_dossier(
+        cls,
+        session: Session,
+        work_identifier: int | str,
+        eztv_session: Optional[Session] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Build complete dossier from IMDbCatalogShow + IMDbEpisodeCatalog in mainstream.db."""
+        from src.backend.repositories.library import LibraryRepository
+
+        row: Optional[IMDbCatalogShow] = None
+        ident_str = str(work_identifier).strip()
+        if ident_str.lower().startswith("tt"):
+            norm_id = EntityResolutionService.normalize_imdb_id(ident_str)
+            row = session.get(IMDbCatalogShow, norm_id)
+        elif ident_str.isdigit():
+            num = int(ident_str)
+            row = session.exec(
+                select(IMDbCatalogShow).where(IMDbCatalogShow.imdb_num == num)
+            ).first()
+            if row is None:
+                row = session.get(IMDbCatalogShow, f"tt{ident_str.zfill(7)}")
+                if row is None:
+                    row = session.exec(
+                        select(IMDbCatalogShow).where(IMDbCatalogShow.tmdb_id == num)
+                    ).first()
+        if row is None:
+            return None
+
         saved_library_map: dict[str, str] = {}
         for sr in session.exec(select(ShowRecord)).all():
-            if sr.imdb_id:
+            if sr.imdb_id and sr.in_library:
                 n = EntityResolutionService.normalize_imdb_id(sr.imdb_id)
                 if n:
                     saved_library_map[n] = sr.user_status
@@ -2192,16 +2477,16 @@ class DiscoveryEngineRepository:
             media_sources_by_imdb=cls._build_sources_media_index(eztv_session),
         )
 
-        # Fetch episode count and sample seasons from IMDbEpisodeCatalog
-        ep_count = int(
-            session.exec(
-                select(func.count(IMDbEpisodeCatalog.episode_imdb_id)).where(
-                    IMDbEpisodeCatalog.show_imdb_id == row.imdb_id
-                )
-            ).one()
-            or 0
+        seasons_bundle = cls._build_dossier_seasons_payload(
+            session,
+            row.imdb_id,
+            eztv_session=eztv_session,
+            ez_show_id=summary.get("eztv_show_id"),
         )
+        ep_count = seasons_bundle["total_episodes"]
         summary["episodes_count"] = ep_count
+        if seasons_bundle["seasons_meta"] and not summary["seasons_count"]:
+            summary["seasons_count"] = len(seasons_bundle["seasons_meta"])
 
         credits_list: list[dict[str, Any]] = []
         idx = 1
@@ -2229,7 +2514,7 @@ class DiscoveryEngineRepository:
                 }
             )
             idx += 1
-        for a in cls._parse_csv(row.cast_members)[:12]:
+        for a in cls._parse_csv(row.cast_members)[:15]:
             credits_list.append(
                 {
                     "person_id": idx,
@@ -2269,6 +2554,7 @@ class DiscoveryEngineRepository:
             similar.append(
                 {
                     "id": cls._derive_imdb_num(sr_row),
+                    "imdb_id": sr_row.imdb_id,
                     "title": sr_row.title_ptbr or sr_row.primary_title,
                     "original_title": sr_row.original_title,
                     "work_type": cls._map_imdb_work_type(sr_row.title_type),
@@ -2328,10 +2614,23 @@ class DiscoveryEngineRepository:
                 }
             )
 
+        user_state = LibraryRepository(session).get_user_state_by_imdb(norm_imdb or row.imdb_id)
+        syn_pt = (row.synopsis_ptbr or "").strip() or None
+        syn_en = (row.synopsis or "").strip() or None
+
         summary.update(
             {
+                "synopsis_ptbr": syn_pt,
+                "synopsis_en": syn_en,
+                "countries_list": cls._parse_csv(row.countries),
+                "languages_list": cls._parse_csv(row.languages),
                 "trailer_url": row.trailer_url,
                 "content_rating": row.content_rating,
+                "updated_at": row.updated_at,
+                "user_state": user_state,
+                "seasons_paginated": seasons_bundle["seasons_paginated"],
+                "seasons_meta": seasons_bundle["seasons_meta"],
+                "seasons": seasons_bundle["seasons"],
                 "external_identifiers": ext_ids,
                 "provenance": provenance,
                 "credits": credits_list,
@@ -2351,13 +2650,20 @@ class DiscoveryEngineRepository:
         eztv_session: Optional[Session] = None,
     ) -> Optional[dict[str, Any]]:
         """Build comprehensive canonical dossier for a MediaWork or IMDbCatalogShow."""
+        from src.backend.repositories.library import LibraryRepository
+
         if cls._has_imdb_catalog(session):
             imdb_dossier = cls._get_imdb_work_dossier(session, work_id, eztv_session=eztv_session)
             if imdb_dossier is not None:
                 return imdb_dossier
 
-        numeric_id = int(work_id) if str(work_id).isdigit() else None
-        work = session.get(MediaWork, numeric_id) if numeric_id is not None else None
+        ident_s = str(work_id).strip()
+        work: Optional[MediaWork] = None
+        if ident_s.isdigit():
+            work = session.get(MediaWork, int(ident_s))
+        elif ident_s.lower().startswith("tt"):
+            norm_w_imdb = EntityResolutionService.normalize_imdb_id(ident_s)
+            work = session.exec(select(MediaWork).where(MediaWork.imdb_id == norm_w_imdb)).first()
         if not work or work.id is None:
             return None
 
@@ -2390,7 +2696,6 @@ class DiscoveryEngineRepository:
                     }
                 )
 
-        # Explicit Work Relations
         rels_raw = session.exec(
             select(WorkRelation).where(WorkRelation.source_work_id == work.id)
         ).all()
@@ -2401,6 +2706,7 @@ class DiscoveryEngineRepository:
                 explicit_relations.append(
                     {
                         "work_id": target.id,
+                        "imdb_id": target.imdb_id,
                         "title": target.title,
                         "work_type": target.work_type,
                         "release_year": target.release_year,
@@ -2411,13 +2717,11 @@ class DiscoveryEngineRepository:
                     }
                 )
 
-        # Objective Multi-Criteria Similarity Engine
         similar_works = cls.compute_similar_works(session, work, limit=6)
 
-        # Layer 2 Cross-reference
         saved_library_map: dict[str, str] = {}
         for sr in session.exec(select(ShowRecord)).all():
-            if sr.imdb_id:
+            if sr.imdb_id and sr.in_library:
                 norm_imdb = EntityResolutionService.normalize_imdb_id(sr.imdb_id)
                 if norm_imdb:
                     saved_library_map[norm_imdb] = sr.user_status
@@ -2440,8 +2744,20 @@ class DiscoveryEngineRepository:
             eztv_by_slug,
         )
 
+        user_state = LibraryRepository(session).get_user_state_by_imdb(work.imdb_id)
         summary.update(
             {
+                "synopsis_ptbr": (work.overview or "").strip() or None,
+                "synopsis_en": None,
+                "countries_list": [work.origin_country] if work.origin_country else [],
+                "languages_list": [work.original_language] if work.original_language else [],
+                "trailer_url": None,
+                "content_rating": None,
+                "updated_at": work.updated_at.isoformat() if work.updated_at else "",
+                "user_state": user_state,
+                "seasons_paginated": False,
+                "seasons_meta": [],
+                "seasons": [],
                 "external_identifiers": [
                     {
                         "provider": e.provider,

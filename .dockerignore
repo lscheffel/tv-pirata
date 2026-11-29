@@ -17,7 +17,6 @@ src/frontend/node_modules
 src/backend/static/dist
 docs/
 tests/
-scripts/
 .env
 *.md
 !README.md

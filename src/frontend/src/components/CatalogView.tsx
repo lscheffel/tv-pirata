@@ -1,30 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Award,
-  Bookmark,
   Calendar,
   ChevronDown,
   ChevronUp,
-  Clock,
   Compass,
   Database,
-  Download,
   Filter,
   GitMerge,
-  Globe,
   Pin,
   RotateCcw,
   SlidersHorizontal,
   Star,
   Tv,
   Users,
-  X,
 } from "lucide-react";
 import {
   CalendarEventItem,
   DiscoveryFacets,
   FilterSnapshot,
-  MediaWorkDossier,
   MediaWorkSummary,
   PersonDossier,
   PersonSummary,
@@ -34,8 +27,6 @@ import {
 import { api, isAbortError, RequestAbortChannel } from "../services/api";
 import { useExplorePreferences } from "../context/PreferencesContext";
 import { useToast } from "../context/ToastContext";
-import { MediaBadge } from "./MediaBadge";
-import { ProviderBadge, StatusBadge } from "./ShowBadges";
 import { ShowCard } from "./ShowCard";
 import { AppTabId } from "./Navbar";
 
@@ -63,6 +54,7 @@ interface CatalogViewProps {
   onFiltersChange: (next: FilterSnapshot) => void;
   globalSearchQuery: string;
   onGlobalSearchChange: (q: string) => void;
+  onOpenDetails: (show: UnifiedShow) => void;
   onOpenTorrents: (show: UnifiedShow) => void;
   onSaveToLibrary: (show: UnifiedShow) => void;
   onNavigateTab: (tab: AppTabId) => void;
@@ -157,6 +149,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   onFiltersChange,
   globalSearchQuery,
   onGlobalSearchChange,
+  onOpenDetails,
   onOpenTorrents,
   onSaveToLibrary,
   onNavigateTab,
@@ -207,7 +200,6 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   >([]);
   const [initialLoading, setInitialLoading] = useState<boolean>(true);
   const [isRefetching, setIsRefetching] = useState<boolean>(false);
-  const [selectedDossier, setSelectedDossier] = useState<MediaWorkDossier | null>(null);
 
   useEffect(() => {
     api.sources
@@ -327,8 +319,8 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
 
   const convertWorkToUnified = useCallback(
     (w: MediaWorkSummary): UnifiedShow => ({
-      id: w.tmdb_id || w.id,
-      tmdb_id: w.tmdb_id || w.id,
+      id: w.id,
+      tmdb_id: w.tmdb_id || undefined,
       tvmaze_id: w.tvmaze_id || undefined,
       imdb_id: w.imdb_id || undefined,
       title: w.title,
@@ -337,8 +329,15 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
       poster_url: w.poster_url || undefined,
       backdrop_url: w.backdrop_url || undefined,
       rating: w.canonical_rating,
+      vote_count: w.vote_count,
       genres: w.genres,
       first_air_date: w.release_date || undefined,
+      runtime_minutes: w.runtime_minutes,
+      origin_country: w.origin_country,
+      original_language: w.original_language,
+      directors: w.directors,
+      top_cast: w.top_cast,
+      work_type: w.work_type,
       status: w.status,
       network: w.network_or_studio || undefined,
       streaming_providers: w.streaming_providers || [],
@@ -353,12 +352,19 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
     []
   );
 
-  const handleOpenDossier = async (workId: number | string) => {
-    try {
-      setSelectedDossier(await api.explore.getWorkDossier(workId));
-    } catch {
-      showToast("Erro ao abrir dossiê canônico da obra", "error");
-    }
+  const handleOpenDossier = (workId: number | string, fallbackTitle?: string) => {
+    const rawStr = String(workId);
+    const isImdb = rawStr.toLowerCase().startsWith("tt");
+    onOpenDetails({
+      id: isImdb ? parseInt(rawStr.replace(/\D/g, ""), 10) || 1 : Number(workId),
+      imdb_id: isImdb ? rawStr : undefined,
+      title: fallbackTitle || rawStr,
+      overview: "",
+      rating: 0,
+      genres: [],
+      source_provider: "imdb",
+      seasons: [],
+    });
   };
 
   const handleResetFilters = () => {
@@ -981,7 +987,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                       runtimeMinutes={w.runtime_minutes}
                       originCountry={w.origin_country}
                       directors={w.directors}
-                      onOpenDetails={() => handleOpenDossier(w.imdb_id || w.id)}
+                      onOpenDetails={onOpenDetails}
                       onOpenTorrents={onOpenTorrents}
                       onSaveToLibrary={onSaveToLibrary}
                       onAddToCollection={() => onNavigateTab("collections")}
@@ -1213,117 +1219,6 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 </button>
               );
             })}
-          </div>
-        </div>
-      )}
-
-      {/* Canonical Work Dossier Modal */}
-      {selectedDossier && (
-        <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
-          onClick={() => setSelectedDossier(null)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="relative w-full max-w-4xl max-h-[90vh] overflow-y-auto rounded-2xl bg-surface border border-white/15 shadow-2xl p-6 space-y-6"
-          >
-            <button
-              type="button"
-              onClick={() => setSelectedDossier(null)}
-              aria-label="Fechar dossiê"
-              className="absolute top-4 right-4 min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center bg-black/60 text-slate-200 hover:text-white cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            <div className="flex flex-col sm:flex-row gap-6">
-              {selectedDossier.poster_url && (
-                <img
-                  src={selectedDossier.poster_url}
-                  alt={selectedDossier.title}
-                  className="w-36 sm:w-44 aspect-[2/3] object-cover rounded-xl border border-white/10 shrink-0"
-                />
-              )}
-              <div className="space-y-3 flex-1 pr-8">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="px-2.5 py-0.5 rounded-md bg-brand-red text-white text-xs font-black uppercase">
-                    {WORK_TYPE_LABELS[selectedDossier.work_type] || selectedDossier.work_type}
-                  </span>
-                  <StatusBadge status={selectedDossier.status} />
-                  {(selectedDossier.streaming_providers || []).map((prov) => (
-                    <ProviderBadge key={prov} provider={prov} />
-                  ))}
-                  {(selectedDossier.has_media || selectedDossier.eztv_available) && (
-                    <MediaBadge sources={selectedDossier.media_sources || ["eztv"]} />
-                  )}
-                </div>
-
-                <h2 className="text-2xl sm:text-3xl font-extrabold text-white">
-                  {selectedDossier.title}
-                </h2>
-                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
-                  {selectedDossier.release_year && (
-                    <span className="flex items-center gap-1">
-                      <Calendar className="w-3.5 h-3.5 text-brand-red" />
-                      {selectedDossier.release_year}
-                    </span>
-                  )}
-                  {selectedDossier.runtime_minutes && (
-                    <span className="flex items-center gap-1">
-                      <Clock className="w-3.5 h-3.5 text-brand-red" />
-                      {selectedDossier.runtime_minutes} min
-                    </span>
-                  )}
-                  {selectedDossier.origin_country && (
-                    <span className="flex items-center gap-1">
-                      <Globe className="w-3.5 h-3.5 text-brand-red" />
-                      {selectedDossier.origin_country} ({selectedDossier.original_language.toUpperCase()})
-                    </span>
-                  )}
-                </div>
-                <p className="text-sm text-slate-200 leading-relaxed">{selectedDossier.overview}</p>
-
-                <div className="pt-2 flex flex-wrap items-center gap-3">
-                  {Object.entries(selectedDossier.ratings_breakdown || {}).map(([src, val]) => (
-                    <div
-                      key={src}
-                      className="px-3 py-1.5 rounded-xl bg-surface-elevated border border-yellow-500/20 flex items-center gap-2"
-                    >
-                      <Award className="w-4 h-4 text-yellow-400" />
-                      <div className="text-xs font-extrabold text-white">
-                        {val.rating.toFixed(1)}{" "}
-                        <span className="text-[10px] uppercase text-yellow-300">{src}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="pt-2 flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => onSaveToLibrary(convertWorkToUnified(selectedDossier))}
-                    className="min-h-[44px] flex items-center gap-2 px-4 rounded-xl text-xs font-bold bg-brand-red text-white hover:bg-brand-redHover cursor-pointer"
-                  >
-                    <Bookmark className="w-4 h-4" />
-                    Adicionar à Biblioteca
-                  </button>
-                  {selectedDossier.imdb_id && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const u = convertWorkToUnified(selectedDossier);
-                        setSelectedDossier(null);
-                        onOpenTorrents(u);
-                      }}
-                      className="min-h-[44px] flex items-center gap-2 px-4 rounded-xl text-xs font-bold bg-surface-elevated text-slate-100 hover:text-white border border-white/15 cursor-pointer"
-                    >
-                      <Download className="w-4 h-4 text-emerald-400" />
-                      Abrir Fontes de Mídia
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
           </div>
         </div>
       )}

@@ -7,12 +7,15 @@ import {
   CatalogShow,
   CatalogStats,
   CollectionRecord,
+  DossierSeason,
+  DossierSeasonMeta,
   ExploreWorksResponse,
   HydrationPipelineStatus,
   IMDbSyncJobStatus,
   MediaWorkDossier,
   PersonDossier,
   PersonSummary,
+  RefreshDiffReport,
   ReleaseNotification,
   SchedulerTelemetry,
   SharedCollaborationResponse,
@@ -29,6 +32,8 @@ import {
   UnifiedShow,
   UnreadNotificationCount,
   UserExplorePreferences,
+  UserTitleState,
+  UserWorkStatus,
   YifyMovieEnrichment,
 } from "../types";
 
@@ -144,8 +149,43 @@ export const api = {
         method: "POST",
         body: JSON.stringify({ imdb_ids: imdbIds, surface }),
       }),
-    getWorkDossier: (workId: number | string) =>
-      request<MediaWorkDossier>(`/explore/works/${encodeURIComponent(String(workId))}`),
+    getWorkDossier: (workId: number | string, options: { signal?: AbortSignal } = {}) =>
+      request<MediaWorkDossier>(`/explore/works/${encodeURIComponent(String(workId))}`, {
+        signal: options.signal,
+      }),
+    getWorkSeasonEpisodes: (
+      workId: number | string,
+      seasonNum: number,
+      hydrate = false,
+      options: { signal?: AbortSignal } = {}
+    ) =>
+      request<{
+        imdb_id: string;
+        season: DossierSeason;
+        seasons_meta: DossierSeasonMeta[];
+      }>(
+        `/explore/works/${encodeURIComponent(String(workId))}/seasons/${seasonNum}?hydrate=${
+          hydrate ? "true" : "false"
+        }`,
+        { signal: options.signal }
+      ),
+    deepRefreshWork: (workId: number | string, force = false) =>
+      request<{ dossier: MediaWorkDossier | null; diff: RefreshDiffReport }>(
+        `/explore/works/${encodeURIComponent(String(workId))}/deep-refresh?force=${
+          force ? "true" : "false"
+        }`,
+        { method: "POST" }
+      ),
+    fetchWorkPtbr: (workId: number | string) =>
+      request<{
+        found: boolean;
+        imdb_id?: string | null;
+        synopsis_ptbr?: string | null;
+        title_ptbr?: string | null;
+        source?: string | null;
+      }>(`/explore/works/${encodeURIComponent(String(workId))}/fetch-ptbr`, {
+        method: "POST",
+      }),
     getPeople: (q?: string, department?: string) => {
       const query = new URLSearchParams();
       if (q) query.append("q", q);
@@ -434,6 +474,21 @@ export const api = {
 
   library: {
     getShows: () => request<ShowRecord[]>("/library/shows"),
+    getStates: () => request<Record<string, UserTitleState>>("/library/states"),
+    updateWorkState: (
+      imdbId: string,
+      payload: {
+        in_library?: boolean;
+        is_favorite?: boolean;
+        user_status?: UserWorkStatus;
+        mark_all_episodes?: boolean;
+        title?: string;
+      }
+    ) =>
+      request<UserTitleState>(`/library/works/${encodeURIComponent(imdbId)}/state`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
     saveShow: (show: UnifiedShow) =>
       request<ShowRecord>("/library/shows", {
         method: "POST",
@@ -457,6 +512,37 @@ export const api = {
         `/watches/episodes/${episodeId}/toggle`,
         { method: "POST" }
       ),
+    toggleEpisodeByImdb: (
+      imdbId: string,
+      seasonNum: number,
+      episodeNum: number,
+      isWatched?: boolean
+    ) =>
+      request<{
+        imdb_id: string;
+        season_number: number;
+        episode_number: number;
+        episode_id: number;
+        is_watched: boolean;
+        user_state: UserTitleState;
+      }>(
+        `/watches/works/${encodeURIComponent(imdbId)}/episodes/${seasonNum}/${episodeNum}/toggle`,
+        {
+          method: "POST",
+          body: JSON.stringify(isWatched !== undefined ? { is_watched: isWatched } : {}),
+        }
+      ),
+    watchSeasonByImdb: (imdbId: string, seasonNum: number, watched = true) =>
+      request<{
+        imdb_id: string;
+        season_number: number;
+        is_watched: boolean;
+        updated_episodes: number;
+        user_state: UserTitleState;
+      }>(`/watches/works/${encodeURIComponent(imdbId)}/seasons/${seasonNum}/watch-all`, {
+        method: "POST",
+        body: JSON.stringify({ is_watched: watched }),
+      }),
     watchAllSeason: (seasonId: number, watched = true) =>
       request<{ status: string; season_id: number; updated_episodes: number }>(
         `/watches/seasons/${seasonId}/watch-all`,

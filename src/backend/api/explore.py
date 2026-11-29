@@ -21,6 +21,7 @@ from src.backend.services.hydration_orchestrator import (
     HydrationPipelineStatus,
     hydration_orchestrator,
 )
+from src.backend.services.imdb_deep_scraper import IMDbDeepScraperService
 from src.backend.services.imdb_sync_service import IMDbSyncJobStatus, imdb_sync_service
 
 router = APIRouter(prefix="/explore", tags=["Audiovisual Discovery Engine"])
@@ -131,6 +132,92 @@ def get_work_dossier(
     if not dossier:
         raise HTTPException(status_code=404, detail=f"Obra canônica #{work_id} não encontrada.")
     return dossier
+
+
+@router.get("/works/{work_id}/seasons/{season_num}")
+async def get_work_season_episodes(
+    work_id: str,
+    season_num: int,
+    hydrate: bool = Query(
+        False, description="Hidratar episódios sob demanda se temporada estiver oca"
+    ),
+    session: Session = Depends(get_session),
+    eztv_session: Session = Depends(get_eztv_session),
+) -> dict[str, Any]:
+    """Retrieve episodes for a specific season on-demand (supports >300 episode series, DEC-002)."""
+    _ensure_seeded(session)
+    parsed_id: int | str = int(work_id) if work_id.isdigit() else work_id
+    result = DiscoveryEngineRepository.get_work_season_episodes(
+        session, parsed_id, season_num, eztv_session=eztv_session
+    )
+    if not result:
+        raise HTTPException(status_code=404, detail=f"Obra #{work_id} não encontrada.")
+
+    if hydrate:
+        from src.backend.core.domain_concurrency import create_shared_http_client
+        from src.backend.models.catalog_domain import IMDbCatalogShow
+
+        imdb_id = result["imdb_id"]
+        row = session.get(IMDbCatalogShow, imdb_id)
+        tmdb_tv_id = row.tmdb_id if row else None
+        session.rollback()
+        client = create_shared_http_client(timeout=6.0)
+        try:
+            eps_payload, _ = await IMDbDeepScraperService.fetch_series_episodes(
+                client,
+                imdb_id,
+                tmdb_tv_id=tmdb_tv_id,
+                target_seasons=[season_num],
+                max_fallback_seasons=1,
+            )
+            if eps_payload:
+                IMDbDeepScraperService.upsert_hydrated_episodes(
+                    session, imdb_id, eps_payload, force=False
+                )
+                session.commit()
+                result = (
+                    DiscoveryEngineRepository.get_work_season_episodes(
+                        session, imdb_id, season_num, eztv_session=eztv_session
+                    )
+                    or result
+                )
+        finally:
+            await client.aclose()
+
+    return result
+
+
+@router.post("/works/{work_id}/deep-refresh")
+async def deep_refresh_work(
+    work_id: str,
+    force: bool = Query(
+        False,
+        description="Forçar substituição de campos completos válidos (Replace-on-Success mantido)",
+    ),
+    session: Session = Depends(get_session),
+    eztv_session: Session = Depends(get_eztv_session),
+) -> dict[str, Any]:
+    """Execute Trifásico Deep Refresh (Metadata + 3-Layer IMDb Scrape + Episodes + P2P Sources)."""
+    _ensure_seeded(session)
+    try:
+        return await IMDbDeepScraperService.execute_deep_refresh(
+            session=session,
+            eztv_session=eztv_session,
+            work_identifier=work_id,
+            force=force,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/works/{work_id}/fetch-ptbr")
+async def fetch_work_ptbr_synopsis(
+    work_id: str,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    """Explicit user-triggered JIT lookup for PT-BR synopsis (DEC-006)."""
+    _ensure_seeded(session)
+    return await IMDbDeepScraperService.fetch_ptbr_synopsis_jit(session, work_id)
 
 
 @router.get("/people")

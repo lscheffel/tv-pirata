@@ -26,4 +26,4 @@ updated: "2026-11-22"
 
 - [x] **T10:** Adicionar testes herméticos de integração/unidade em `tests/` cobrindo EMA persistida, `sidecar_eta_seconds`, silenciamento `0 de 0`, `skip-recent`, `target_provider` e `IMDbCanonicalSyncService` (mockado).
 - [x] **T11:** Executar `make lint && make test` + `npm run build` (`make build-front`) com 100% de aprovação.
-- [ ] **T12:** Reconciliar documentação e arquivar `ADR-018` via `adr-archive`.
+- [x] **T12:** Reconciliar documentação e arquivar `ADR-018` via `adr-archive`.

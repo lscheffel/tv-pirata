@@ -4,6 +4,29 @@ Este documento consolida os marcos de valor de negócio, evolução arquitetural
 
 ---
 
+## 🚀 Release v0.8.0 — Modal Estendido Soberano (`10B-Adaptativo`), Scraper Direto IMDb, Vitrine Orgânica, Hidratação Multi-Fonte & Stack Docker (`ADR-012`..`ADR-022`, 2026-11-29)
+
+### 🌟 Destaques Executivos e Valor de Produto
+
+A versão **v0.8.0** consolida onze decisões arquiteturais (`ADR-012` a `ADR-022`) sobre a fundação Dual-SSOT (`data/mainstream.db` + `data/sources.db`):
+
+1. **Modal Estendido Soberano Global (`ExtendedTitleModal.tsx` — `ADR-022`):**
+   - Substitui os 3 modais fragmentados anteriores por um único modal adaptativo global para filmes e séries com Visão Geral imediata em 2 colunas (capa `2:3` + backdrop, título PT-BR + título original, **`Mês/Ano`** real de `release_date`, duração, classificação, país/idioma, **`★ Nota + Votos`** clicável ao IMDb, controles independentes `♥ Favoritar` / `+ Biblioteca` / `Status`, sinopse bilíngue `PT-BR | EN-US` com busca JIT explícita no clique em `PT`, trailer YouTube inline sob demanda vs. vídeo IMDb externo, separação entre **Streams Oficiais** e **Fontes P2P/SMB**, categorias clicáveis, diretor/criadores e top 6 atores expansíveis), abas inferiores condicionais (`Episódios (N)` com paginação `>300` episódios e `Similares & Proveniência` com pilha `← Voltar`) e `TorrentModal` empilhado (`z-[60]`).
+2. **Deep Refresh Trifásico com Scraper Direto do IMDb & Menu `⋮` Universal (`ADR-022`):**
+   - Novo motor `imdb_deep_scraper.py` em 3 camadas (`__NEXT_DATA__` $\rightarrow$ `ld+json` $\rightarrow$ `/pt/` $\parallel$ CDN `v3.sg.media-imdb.com/suggestion` + fallback Wikidata SPARQL sob AWS WAF `HTTP 202`) + hidratação paralela de episódios (`TVMaze` 1-shot / até 4 temporadas) + P2P JIT sob semântica estrita `Replace-on-Success`, acionável pelo menu de 3 pontos universal (`TitleQuickActionsMenu.tsx`) com atualização instantânea via `TitlePatchContext`.
+   - Migração SQLite *Safe-Rebuild* de `showrecord` (`uq_showrecord_imdb_id`, `is_favorite`, `in_library` ortogonal) e APIs batch atômicas por `imdb_id`.
+3. **Vitrine Orgânica, Separação `Descobrir` vs. `Catálogo` & Filtros de Mood (`ADR-021`):**
+   - `DiscoverView.tsx` (Hero Vivo rotativo, Roleta Contextual contrastante e 10 Listas Inteligentes de até 100 itens 100% únicos via `DiscoveryFeedService`), `CatalogView.tsx` dedicado, `DiscoveryFeedPanel.tsx` nas Configurações, filtros globais de Mood (*No Drama*, *Darkside*, *Riseup*) e Controle Parental ativo por padrão.
+4. **Ecossistema Pluggable 1:N, Motor de 3 Pilares, Configurações IDE & Stack Docker (`ADR-012`..`ADR-020`):**
+   - Sistema extensível de plugins (`eztv`, `yify` `accel.li` v2 com auto-cura de presença, `torrent_api_py` 12 sites + sidecar `:8009` embarcado, `torznab`, `unique_web`), cascata bilíngue de 6 degraus (`CascadingMetadataEnricher`), paralelismo 3-fases (`DomainSemaphoreRegistry`), modos `Novidades` vs. `Varredura Profunda`, Configurações Master-Detail em 5 painéis e stack Docker multi-stage pronta para produção (`:8005`).
+
+### 📊 Métricas da Release v0.8.0
+- **Testes Automatizados:** **`95 passed`** (100% herméticos e offline).
+- **ADRs Consolidadas e Arquivadas:** **`22/22`** (`ADR-001` a `ADR-022` — 100% arquivadas com certificados `ER.md`).
+- **Qualidade Estática & Build:** `ruff check` (`All checks passed!`), `tsc && vite build` e imagem Docker `tv-pirata` saudável em `:8005`.
+
+---
+
 ## 🚀 Paralelismo Bifurcado (Fan-out HTTP $\rightarrow$ Fan-in SQLite) & Correção 422 — ADR-017 (Branch `UI-UX`, 2026-11-20)
 
 ### 🌟 Destaques Executivos e Evolução Arquitetural (`ADR-017`)

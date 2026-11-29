@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.8.0] - 2026-11-29
+
+> Consolidação da suíte `ADR-012` a `ADR-022` e empacotamento Docker de produção (`:8005`).
+
+### Adicionado e Alterado (`ADR-018`..`ADR-022` & Docker)
+- **Modal Estendido Soberano (`10B-Adaptativo`), Estado Pessoal Canônico por IMDb ID, Menu Rápido Universal & Deep Refresh Paralelo com Scraper Direto do IMDb (`ADR-022`, `DEC-001`..`DEC-009`):**
+  - **Modal Estendido Único (`ExtendedTitleModal.tsx`):** Extinção dos 3 modais fragmentados (`ShowDetailModal.tsx`, dossiê inline de `CatalogView.tsx` e legado) em favor de um único modal adaptativo global para filmes e séries com Visão Geral imediata em 2 colunas (capa `2:3` + backdrop, título original, `Mês/Ano` de `release_date`, duração, classificação, país/idioma, status, `★ Nota + Votos` clicável ao IMDb + notas secundárias, controles independentes `♥ Favoritar` / `+ Biblioteca` / `Status`, sinopse bilíngue `PT | EN` com PT-BR por padrão, trailer condicional YouTube inline vs IMDb externo, separação entre *Streams Oficiais* e *Fontes P2P/SMB*, categorias clicáveis, diretor/criadores e top 6 atores expansíveis), abas inferiores condicionais (`Episódios (N)` apenas em séries + paginação `>300` eps via `GET /api/explore/works/{id}/seasons/{s}` + busca local `>25` eps; `Similares & Proveniência` com pilha `← Voltar` até 5 níveis) e `TorrentModal` empilhado (`z-[60]`, `initialSeason`, `ESC` isolado).
+  - **Migração Safe-Rebuild SQLite & Estado Ortogonal por `imdb_id` (`database.py`, `library.py`, `watches.py`):** Reconstrução transacional *Create-Copy-Drop-Rename* de `showrecord` (`tmdb_id NULL`, `uq_showrecord_imdb_id`, `is_favorite`, `in_library`, normalização `dropped -> abandoned` / `on_hold -> paused`, `PRAGMA foreign_key_check`), evolução aditiva de `episodes_catalog` (`air_date`, `overview`, `idx_episodes_show_se`) e endpoints batch atômicos (`POST /api/library/works/{imdb_id}/state`, `GET /api/library/states`, `POST /api/watches/works/{imdb_id}/episodes/{s}/{e}/toggle`, `POST /api/watches/works/{imdb_id}/seasons/{s}/watch-all`).
+  - **Deep Refresh Trifásico & Scraper Direto do IMDb (`imdb_deep_scraper.py`, `explore.py`):** `POST /api/explore/works/{id}/deep-refresh?force=false|true` com singleflight lock por `imdb_id`, combinando TMDB rico + Scraper IMDb em 3 camadas (`__NEXT_DATA__` $\rightarrow$ `ld+json` $\rightarrow$ `/pt/` $\parallel$ `v3.sg.media-imdb.com/suggestion` + fallback Wikidata SPARQL sob AWS WAF `HTTP 202`) + hidratação paralela de episódios (TVMaze 1-shot ou até 4 temporadas) + P2P JIT sob semântica estrita `Replace-on-Success`, além de busca JIT explícita `POST /api/explore/works/{id}/fetch-ptbr`.
+  - **Reatividade In-Place & Menu `⋮` Universal (`TitlePatchContext.tsx`, `TitleQuickActionsMenu.tsx`):** Store reativo por `imdb_id` com merge seletivo não-regressivo, trava in-flight compartilhada, Toast Diff e menu rápido universal integrado em `ShowCard`, `HeroBanner`, Roleta, `LibraryView` (com abas ortogonais `Minha Lista`, `♥ Favoritos`, `Assistindo`, `Assistidos`, `Pausados / Abandonados`, `Todos`), `CollectionsView` e cabeçalho do `ExtendedTitleModal`.
+  - **Testes:** Suíte expandida para **95 testes aprovados**.
+- **Motor IMDb 2-Estágios, EZTV Watermark, Vitrine Orgânica (Hero Vivo + Roleta + 10 Listas Inteligentes em Loop de 100) & Separação `Descobrir` vs. `Catálogo` (`ADR-021`):** `DiscoveryFeedService` com variância configurável e deduplicação integral, `DiscoverView.tsx`, `CatalogView.tsx`, `DiscoveryFeedPanel.tsx` e filtros globais de Mood/Controle Parental.
+- **Hidratação Finita (`Novidades` vs. `Varredura Profunda`), Integridade YIFY/YTS & Telemetria Mainstream (`ADR-018`..`ADR-020`):** Modo Simples vs. Avançado em `HydrationConsoleCard.tsx`, corte configurável de votos, `IMDbCanonicalSyncService`, validação estrita de `info_hash` + auto-cura `yts:presence:*` e empacotamento multi-stage Docker (`Dockerfile` + `docker-compose.yml` em `:8005`).
+
+---
+
 ## [Não Lançado] — ADR-017 (2026-11-20)
 
 ### Adicionado e Alterado

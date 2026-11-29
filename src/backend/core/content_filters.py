@@ -63,9 +63,7 @@ def build_foreign_sql_clause(mode: ForeignTitlesMode) -> Any:
     )
     allowed_countries = _OFF_COUNTRIES if mode == "off" else _LITE_COUNTRIES
 
-    lang_matches = or_(
-        *(col(IMDbCatalogShow.languages).startswith(pfx) for pfx in lang_prefixes)
-    )
+    lang_matches = or_(*(col(IMDbCatalogShow.languages).startswith(pfx) for pfx in lang_prefixes))
     empty_lang = or_(
         col(IMDbCatalogShow.languages).is_(None),
         col(IMDbCatalogShow.languages) == "",
@@ -162,9 +160,7 @@ def build_mood_sql_clause(mode: MoodFilterMode) -> Any:
             ),
             or_(
                 col(IMDbCatalogShow.genres_ptbr).is_(None),
-                not_(
-                    func.lower(func.trim(col(IMDbCatalogShow.genres_ptbr))).in_(_NO_DRAMA_EXACT)
-                ),
+                not_(func.lower(func.trim(col(IMDbCatalogShow.genres_ptbr))).in_(_NO_DRAMA_EXACT)),
             ),
         )
     tokens = _DARKSIDE_TOKENS if mode == "darkside" else _RISEUP_TOKENS

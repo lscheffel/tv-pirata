@@ -1,19 +1,19 @@
 # Estado Atual do Workspace (STATE.md)
 
 > **Persistent Agent Memory & Repository State (SSOT)**  
-> Última auditoria e reconciliação completa (6 Pilares SOTA): 2026-11-19
+> Última auditoria e reconciliação completa (6 Pilares SOTA): 2026-11-29
 
 ---
 
 ## 1. 📍 Contexto e Fase Ativa
 
-- **Versão Atual:** `v0.7.0` (`+ ADR-012..ADR-017 Consolidadas`)
-- **Branch Ativa:** `UI-UX`
+- **Versão Atual:** `v0.8.0` (`ADR-001..ADR-022 Consolidadas e Arquivadas`)
+- **Branch Ativa:** `main` (`v0.8.0`)
 - **Posicionamento Arquitetural:** **Audiovisual Discovery Platform & Personal Media Ecosystem (Discovery-First)** estruturada em 3 camadas e arquitetura **Dual-SSOT** (`data/mainstream.db` + `data/sources.db`):
   - **Camada 1 — Base Canônica Soberana & Audiovisual Discovery Core (`data/mainstream.db`):** Catálogo universal `IMDbCatalogShow` (`279.362` obras e `4.529.748` episódios em `IMDbEpisodeCatalog`) + `MediaWork`, detentora exclusiva de metadados ricos (pôsteres, sinopses PT-BR, notas IMDb, gêneros, streamings), taxonomia canônica (`canonical_taxonomy.py`), índice bilíngue `FTS5` PT-BR/EN-US (`shows_fts`), motor SQL Pushdown (`DiscoveryEngineRepository`), snapshot global `global_facets_v2`, preferências híbridas (`/api/explore/preferences`), **Cascata Hierárquica de 6 Degraus (`CascadingMetadataEnricher`: `IMDb -> TMDB -> TVMaze -> EZTV -> YIFY -> Wikidata/Wikipédia/Jikan v4`)** com auto-cura Cross-DB (`cross_db_self_heal`) e experiência unificada **Explorar** (`ExplorerView.tsx`).
   - **Camada 2 — Base Semi-Efêmera Pluggable Bipartida & Personal Media Ecosystem (`data/sources.db` + `data/mainstream.db`):** Sistema extensível de plugins (`src/backend/providers/sources/`: `eztv` `eztvx.to` + RSS `myrss.org/eztv`, `yify` `movies-api.accel.li/api/v2/` + `compact_presence` + 10 trackers oficiais, `torrent_api_py` 12 sites + sidecar `:8009` embarcado + fallback HTTP/RSS/JSON paginado, `torznab`, `unique_web`) operando em **Ciclo Tripartido Resumível** (`SmartBootstrapDetector` `BOOTSTRAP <-> DELTA`, `HydrationOrchestratorService` em `sync_state['hydration_pipeline_v1']`, `HydrationConsoleCard.tsx` + `make hydrate`), **Batch Join Soberano**, SMB e `BackgroundSyncService`.
   - **Camada 3 — Personalization & Intelligence:** Motor de similaridade multi-critério com justificativa explícita, coleções inteligentes (`CollectionRecord`) e exclusão de títulos já assistidos.
-- **Status do Build / Quality Gate:** **PASSING** (`79/79` testes aprovados, `ruff check` 100% limpo, `tsc --noEmit` limpo, bundle SPA Vite compilado em `src/backend/static/dist/`).
+- **Status do Build / Quality Gate:** **PASSING** (`95/95` testes aprovados, `ruff check` 100% limpo, `tsc --noEmit` limpo, bundle SPA Vite compilado em `src/backend/static/dist/`).
 
 ---
 
@@ -38,6 +38,11 @@
 | **ADR-015** | [Motor Unificado dos 3 Pilares de Hidratação c/ Checkpoint `--resume`, Gatilho Inteligente & Cascata de 6 Degraus](./docs/adr/ADR-015-ER.md) | Sim | 16/16 (100%) | CONSOLIDADA | `ARCHIVED_OK` |
 | **ADR-016** | [Refatoração UI/UX das Configurações (Master-Detail IDE), Linguagem Humana e Telemetria Viva](./docs/adr/ADR-016-ER.md) | Sim | 12/12 (100%) | CONSOLIDADA | `ARCHIVED_OK` |
 | **ADR-017** | [Paralelismo Bifurcado (Fan-out HTTP -> Fan-in SQLite) & Correção 422 do Sidecar](./docs/adr/ADR-017-ER.md) | Sim | 12/12 (100%) | CONSOLIDADA | `ARCHIVED_OK` |
+| **ADR-018** | [Telemetria Honesta por Lanes, Progresso P2P/Sidecar e Administração Mainstream (IMDb, TMDB, TVMaze)](./docs/adr/ADR-018-ER.md) | Sim | 12/12 (100%) | CONSOLIDADA | `ARCHIVED_OK` |
+| **ADR-019** | [Integridade do Acervo YIFY/YTS: Prioridade de Mirrors API v2, Filtro por Formato e Auto-Cura](./docs/adr/ADR-019-ER.md) | Sim | 7/7 (100%) | CONSOLIDADA | `ARCHIVED_OK` |
+| **ADR-020** | [Simplificação Finita da Hidratação (Novidades vs. Varredura Profunda) e UX em 2 Camadas](./docs/adr/ADR-020-ER.md) | Sim | 8/8 (100%) | CONSOLIDADA | `ARCHIVED_OK` |
+| **ADR-021** | [Confiabilidade dos Motores IMDb/EZTV, Motor de Vitrine Orgânica e Separação Descobrir vs. Catálogo](./docs/adr/ADR-021-ER.md) | Sim | 14/14 (100%) | CONSOLIDADA | `ARCHIVED_OK` |
+| **ADR-022** | [Modal Estendido Soberano (`10B-Adaptativo`), Estado Pessoal Canônico por IMDb ID, Menu Rápido Universal & Scraper Direto do IMDb](./docs/adr/ADR-022-ER.md) | Sim | 8/8 (100%) | CONSOLIDADA | `ARCHIVED_OK` |
 
 ---
 

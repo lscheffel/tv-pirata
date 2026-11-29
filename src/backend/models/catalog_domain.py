@@ -292,6 +292,8 @@ class IMDbEpisodeCatalog(IMDbBase, table=True):
     season: Optional[int] = Field(default=None)
     episode: Optional[int] = Field(default=None)
     title: Optional[str] = Field(default=None)
+    air_date: Optional[str] = Field(default=None)
+    overview: Optional[str] = Field(default=None)
     start_year: Optional[int] = Field(default=None)
     runtime_minutes: Optional[int] = Field(default=None)
     rating_score: Optional[float] = Field(default=None)

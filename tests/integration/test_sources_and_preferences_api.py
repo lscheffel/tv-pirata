@@ -355,9 +355,14 @@ def test_adr012_frontend_accessibility_and_layout_contracts():
     assert "min-w-[44px] min-h-[44px]" in navbar
 
     show_card = (root / "src/frontend/src/components/ShowCard.tsx").read_text(encoding="utf-8")
+    quick_menu = (root / "src/frontend/src/components/TitleQuickActionsMenu.tsx").read_text(
+        encoding="utf-8"
+    )
     assert "MediaBadge" in show_card
     assert "cardWidth < 190" in show_card
-    assert "aria-expanded={actionsOpen}" in show_card
+    assert "TitleQuickActionsMenu" in show_card
+    assert "aria-expanded={open}" in quick_menu
+    assert "min-w-[44px] min-h-[44px]" in quick_menu
 
     api_ts = (root / "src/frontend/src/services/api.ts").read_text(encoding="utf-8")
     assert "AbortController" in api_ts

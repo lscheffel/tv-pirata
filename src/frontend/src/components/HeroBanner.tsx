@@ -11,6 +11,8 @@ import {
   Sparkles,
 } from "lucide-react";
 import { UnifiedShow } from "../types";
+import { useTitlePatch } from "../context/TitlePatchContext";
+import { TitleQuickActionsMenu } from "./TitleQuickActionsMenu";
 
 export type HeroCandidate = UnifiedShow & { highlight_reason?: string };
 
@@ -39,6 +41,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   isSaved = false,
   savedShowIds,
 }) => {
+  const { resolveUnifiedShow, isInLibrary } = useTitlePatch();
   const candidates = pool.length > 0 ? pool : show ? [show] : [];
   const [activeIdx, setActiveIdx] = useState<number>(0);
   const [paused, setPaused] = useState<boolean>(false);
@@ -58,7 +61,8 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
     return () => window.clearInterval(timer);
   }, [autoRotate, paused, intervalSec, candidates.length]);
 
-  const current = candidates[activeIdx] || show;
+  const rawCurrent = candidates[activeIdx] || show;
+  const current = rawCurrent ? { ...rawCurrent, ...resolveUnifiedShow(rawCurrent) } : null;
 
   useEffect(() => {
     const iid = current?.imdb_id;
@@ -76,10 +80,11 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   }
 
   const backdrop = current.backdrop_url || current.poster_url || "";
-  const year = current.first_air_date ? new Date(current.first_air_date).getFullYear() : "";
-  const currentSaved = savedShowIds
+  const year = current.first_air_date ? String(current.first_air_date).slice(0, 4) : "";
+  const fallbackSaved = savedShowIds
     ? savedShowIds.has(current.id) || (current.tmdb_id ? savedShowIds.has(current.tmdb_id) : false)
     : isSaved;
+  const currentSaved = isInLibrary(current.imdb_id, fallbackSaved);
 
   return (
     <div
@@ -181,7 +186,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
               className="flex items-center gap-2 px-6 py-3 rounded-xl bg-white text-black font-bold hover:bg-slate-200 transition-all shadow-xl hover:scale-105 active:scale-95 cursor-pointer"
             >
               <Info className="w-5 h-5 text-brand-red" />
-              Ver Detalhes &amp; Episódios
+              Ver Detalhes
             </button>
 
             {current.imdb_id && (
@@ -191,7 +196,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                 className="flex items-center gap-2 px-6 py-3 rounded-xl bg-brand-red text-white font-bold hover:bg-brand-redHover transition-all shadow-cinema-glow hover:scale-105 active:scale-95 cursor-pointer"
               >
                 <Download className="w-5 h-5" />
-                Obter Torrents
+                Fontes &amp; Torrents
               </button>
             )}
 
@@ -209,8 +214,15 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
               ) : (
                 <Bookmark className="w-5 h-5" />
               )}
-              {currentSaved ? "Salva na Biblioteca" : "Adicionar à Minha Lista"}
+              {currentSaved ? "Na Minha Lista" : "Adicionar à Minha Lista"}
             </button>
+
+            <TitleQuickActionsMenu
+              show={current}
+              onOpenTorrents={onOpenTorrents}
+              align="left"
+              direction="up"
+            />
           </div>
 
           {/* Progress Pills */}

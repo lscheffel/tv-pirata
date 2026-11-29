@@ -14,10 +14,12 @@ services:
       PORT: "8005"
       APP_ENV: production
       DEBUG: "False"
-      DATABASE_URL: sqlite:///./data/tv_pirata.db
+      DATABASE_URL: sqlite:///./data/mainstream.db
       MAINSTREAM_DATABASE_URL: sqlite:///./data/mainstream.db
+      SOURCES_DATABASE_URL: sqlite:///./data/sources.db
     volumes:
       - ./data:/app/data
+      - ./.imdb_cache:/app/.imdb_cache
     healthcheck:
       test:
         [

@@ -1,6 +1,6 @@
 # Guia de Uso e Operação (USAGE.md) — TV Pirata 🏴‍☠️
 
-Este manual operacional detalha os fluxos de ponta a ponta, comandos de terminal verificáveis, parâmetros de configuração, chamadas REST (`curl`) e utilitários CLI da plataforma **TV Pirata (v0.7.0)**.
+Este manual operacional detalha os fluxos de ponta a ponta, comandos de terminal verificáveis, parâmetros de configuração, chamadas REST (`curl`) e utilitários CLI da plataforma **TV Pirata (v0.8.0)**.
 
 ---
 
@@ -210,10 +210,13 @@ make hydrate
 Todos os testes automatizados são **100% herméticos e offline**, utilizando `respx` para interceptação determinística de chamadas HTTP e `SQLite :memory:` com isolamento por `Engine`.
 
 ```bash
-# 1. Executar toda a suíte (79 testes unitários e de integração)
+# 1. Executar toda a suíte (95 testes unitários e de integração)
 make test
 
-# 2. Executar testes do Motor Unificado dos 3 Pilares, Cascata 6-Níveis e Checkpoint --resume (ADR-015)
+# 2. Executar testes do Modal Estendido, Safe-Rebuild SQLite, Deep Refresh e Scraper IMDb (ADR-022)
+.venv/bin/pytest tests/integration/test_adr022_modal_and_deep_refresh.py -v
+
+# 3. Executar testes do Motor Unificado dos 3 Pilares, Cascata 6-Níveis e Checkpoint --resume (ADR-015)
 .venv/bin/pytest tests/integration/test_three_pillar_hydration.py -v
 
 # 2. Executar testes de plugins 1:N, YTS accel.li v2, EZTV RSS, Sincronia Bipartida e CAPTCHA (ADR-013 / ADR-014)

@@ -170,10 +170,11 @@ class DiscoveryFeedService:
 
         for s in shows:
             if s.imdb_id:
-                library_imdb_ids.add(s.imdb_id)
-                if s.user_status == "completed":
+                if s.in_library:
+                    library_imdb_ids.add(s.imdb_id)
+                if s.user_status in ("completed", "abandoned", "dropped"):
                     completed_imdb_ids.add(s.imdb_id)
-            weight = STATUS_WEIGHTS.get(s.user_status, 1.0)
+            weight = STATUS_WEIGHTS.get(s.user_status, 0.5) + (1.5 if s.is_favorite else 0.0)
             if weight > 0:
                 anchors.append((weight + float(s.rating or 0.0) * 0.1, s))
             for cg in normalize_genre_tokens(s.genres):

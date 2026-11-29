@@ -26,6 +26,7 @@ import { useToast } from "../context/ToastContext";
 
 interface TorrentModalProps {
   show: UnifiedShow | null;
+  initialSeason?: number | "ALL";
   onClose: () => void;
   onSelectSuggestedShow?: (show: UnifiedShow) => void;
 }
@@ -42,6 +43,7 @@ function isSafeMagnetUrl(url?: string | null): boolean {
 
 export const TorrentModal: React.FC<TorrentModalProps> = ({
   show,
+  initialSeason = "ALL",
   onClose,
   onSelectSuggestedShow,
 }) => {
@@ -56,7 +58,11 @@ export const TorrentModal: React.FC<TorrentModalProps> = ({
   const [revalidating, setRevalidating] = useState(false);
   const [activeSource, setActiveSource] = useState<string>("all");
   const [copiedId, setCopiedId] = useState<string | number | null>(null);
-  const [filterSeason, setFilterSeason] = useState<number | "ALL">("ALL");
+  const [filterSeason, setFilterSeason] = useState<number | "ALL">(initialSeason);
+
+  useEffect(() => {
+    setFilterSeason(initialSeason);
+  }, [initialSeason, show?.imdb_id]);
 
   const [manualQuery, setManualQuery] = useState<string>("");
   const [appliedQueryOverride, setAppliedQueryOverride] = useState<string>("");
@@ -229,8 +235,14 @@ export const TorrentModal: React.FC<TorrentModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-      <div className="relative w-full max-w-4xl bg-surface-elevated border border-white/10 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="relative w-full max-w-4xl bg-surface-elevated border border-white/15 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
+      >
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 bg-surface border-b border-white/10">
           <div className="flex items-center gap-3">

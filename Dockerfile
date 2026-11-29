@@ -20,9 +20,10 @@ COPY pyproject.toml ./
 RUN python -c "import tomllib, subprocess, sys; deps = tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']; subprocess.check_call([sys.executable, '-m', 'pip', 'install', '--no-cache-dir', *deps])"
 
 COPY src/backend ./src/backend
+COPY scripts ./scripts
 COPY --from=frontend-builder /app/src/backend/static/dist ./src/backend/static/dist
 
-RUN mkdir -p /app/data
+RUN mkdir -p /app/data /app/.imdb_cache
 
 EXPOSE 8005
 

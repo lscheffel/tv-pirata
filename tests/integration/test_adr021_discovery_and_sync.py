@@ -329,9 +329,9 @@ def test_global_foreign_titles_and_parental_control(adr021_client: TestClient, a
 
     # Also verify feed respects parental control
     feed_pc = adr021_client.get("/api/explore/feed?session_seed=pc1").json()
-    feed_titles = {
-        it["title"] for sl in feed_pc["smart_lists"] for it in sl["items"]
-    } | {h["title"] for h in feed_pc["hero_pool"]}
+    feed_titles = {it["title"] for sl in feed_pc["smart_lists"] for it in sl["items"]} | {
+        h["title"] for h in feed_pc["hero_pool"]
+    }
     assert "Kids Cartoon" not in feed_titles
 
     # All languages + Parental Control off
