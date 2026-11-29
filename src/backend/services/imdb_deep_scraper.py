@@ -7,6 +7,7 @@ import html
 import json
 import logging
 import re
+import unicodedata
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 from urllib.parse import quote
@@ -54,6 +55,7 @@ BROWSER_LIKE_HEADERS = {
 IMDbScrapeStatus = Literal[
     "ok_next_data",
     "ok_ld_json",
+    "ok_cinemeta",
     "ok_suggestion_cdn",
     "waf_202_fallback",
     "skipped",
@@ -74,6 +76,14 @@ def _get_singleflight_lock(registry: dict[str, asyncio.Lock], key: str) -> async
 
 def _utc_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _norm_title_cmp(raw: Optional[str]) -> str:
+    if not raw:
+        return ""
+    decomposed = unicodedata.normalize("NFKD", raw)
+    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return re.sub(r"[^a-z0-9]+", "", stripped.lower())
 
 
 def _is_generic_ep_title(title: Optional[str]) -> bool:
@@ -383,6 +393,164 @@ class IMDbDeepScraperService:
             return {}
 
     @staticmethod
+    async def fetch_cinemeta_imdb_mirror(
+        client: httpx.AsyncClient,
+        imdb_id: str,
+        *,
+        is_series: bool = False,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """WAF-free open IMDb JSON mirror (v3-cinemeta.strem.io) indexed by ttXXXXXXX."""
+        if not STRICT_IMDB_RE.match(imdb_id):
+            return {}, []
+        kind = "series" if is_series else "movie"
+        url = f"https://v3-cinemeta.strem.io/meta/{kind}/{imdb_id}.json"
+        try:
+            async with domain_semaphores.get("imdb"):
+                resp = await client.get(url, headers=DEFAULT_BOT_HEADERS, follow_redirects=True)
+            if resp.status_code != 200:
+                return {}, []
+            meta = (resp.json() or {}).get("meta") or {}
+            if not isinstance(meta, dict) or not meta:
+                return {}, []
+
+            out: dict[str, Any] = {}
+            nm = str(meta.get("name") or "").strip()
+            if nm:
+                out["primary_title"] = nm
+            desc = _strip_html(meta.get("description"))
+            if desc and len(desc) >= 15:
+                out["synopsis"] = desc
+            poster = validate_safe_url(meta.get("poster"), ("http", "https"))
+            if poster:
+                out["poster_url"] = poster
+            bg = validate_safe_url(meta.get("background"), ("http", "https"))
+            if bg:
+                out["backdrop_url"] = bg
+
+            dirs = _extract_person_names(meta.get("director"))
+            if dirs:
+                out["directors"] = ", ".join(dirs[:6])
+            writers = _extract_person_names(meta.get("writer"))
+            if writers:
+                out["creators"] = ", ".join(writers[:6])
+            acts = _extract_person_names(meta.get("cast"))
+            if acts:
+                out["cast_members"] = ", ".join(acts[:15])
+
+            country = str(meta.get("country") or "").strip()
+            if country:
+                out["countries"] = country
+            lang = str(meta.get("language") or "").strip()
+            if lang:
+                out["languages"] = lang
+
+            rel = str(meta.get("released") or "").strip()
+            if rel and len(rel) >= 4:
+                out["release_date"] = rel[:10]
+
+            rt_raw = str(meta.get("runtime") or "").strip()
+            rt_m = re.search(r"(\d+)", rt_raw)
+            if rt_m and int(rt_m.group(1)) > 0:
+                out["runtime_minutes"] = int(rt_m.group(1))
+
+            try:
+                if meta.get("imdbRating") and float(meta["imdbRating"]) > 0:
+                    out["rating_score"] = float(meta["imdbRating"])
+            except (TypeError, ValueError):
+                pass
+
+            trailers = meta.get("trailers") or []
+            for tr in trailers:
+                if isinstance(tr, dict) and tr.get("source"):
+                    yt_key = str(tr["source"]).strip()
+                    if re.match(r"^[A-Za-z0-9_-]{8,15}$", yt_key):
+                        out["trailer_url"] = f"https://www.youtube.com/watch?v={yt_key}"
+                        break
+
+            episodes_out: list[dict[str, Any]] = []
+            if is_series and isinstance(meta.get("videos"), list):
+                for vid in meta["videos"]:
+                    if not isinstance(vid, dict):
+                        continue
+                    s_num = int(vid.get("season") or 0)
+                    e_num = int(vid.get("episode") or vid.get("number") or 0)
+                    if s_num <= 0 or e_num <= 0:
+                        continue
+                    air_raw = str(vid.get("firstAired") or vid.get("released") or "").strip()
+                    episodes_out.append(
+                        {
+                            "season": s_num,
+                            "episode": e_num,
+                            "title": str(vid.get("name") or "").strip() or None,
+                            "air_date": air_raw[:10] if air_raw else None,
+                            "overview": _strip_html(vid.get("overview") or vid.get("description")),
+                        }
+                    )
+            return out, episodes_out
+        except Exception:
+            return {}, []
+
+    @staticmethod
+    async def translate_synopsis_en_to_ptbr(
+        client: httpx.AsyncClient,
+        text_en: Optional[str],
+    ) -> Optional[str]:
+        """Fallback EN -> PT-BR plot localization when only English synopsis exists."""
+        cleaned = _strip_html(text_en)
+        if not cleaned or len(cleaned) < 20:
+            return None
+
+        # 1. Google Translate GTX JSON endpoint (fast, full paragraph support)
+        try:
+            resp = await client.get(
+                "https://translate.googleapis.com/translate_a/single",
+                params={
+                    "client": "gtx",
+                    "sl": "en",
+                    "tl": "pt",
+                    "dt": "t",
+                    "q": cleaned[:2000],
+                },
+                headers=DEFAULT_BOT_HEADERS,
+            )
+            if resp.status_code == 200:
+                payload = resp.json()
+                if isinstance(payload, list) and payload and isinstance(payload[0], list):
+                    joined = "".join(
+                        str(seg[0])
+                        for seg in payload[0]
+                        if isinstance(seg, list) and seg and seg[0]
+                    ).strip()
+                    if len(joined) >= 15 and joined.lower() != cleaned.lower():
+                        return joined
+        except Exception:
+            pass
+
+        # 2. MyMemory public translation API fallback
+        try:
+            mm_resp = await client.get(
+                "https://api.mymemory.translated.net/get",
+                params={"q": cleaned[:500], "langpair": "en|pt-BR"},
+                headers=DEFAULT_BOT_HEADERS,
+            )
+            if mm_resp.status_code == 200:
+                tr_txt = str(
+                    ((mm_resp.json() or {}).get("responseData") or {}).get("translatedText") or ""
+                ).strip()
+                upper = tr_txt.upper()
+                if (
+                    len(tr_txt) >= 15
+                    and "MYMEMORY WARNING" not in upper
+                    and "QUERY LENGTH LIMIT" not in upper
+                    and tr_txt.lower() != cleaned.lower()
+                ):
+                    return tr_txt
+        except Exception:
+            pass
+
+        return None
+
+    @staticmethod
     async def fetch_wikidata_expanded(
         client: httpx.AsyncClient,
         imdb_id: str,
@@ -497,8 +665,9 @@ class IMDbDeepScraperService:
         imdb_id: str,
         *,
         include_ptbr: bool = True,
+        is_series: bool = False,
     ) -> tuple[dict[str, Any], IMDbScrapeStatus, list[str]]:
-        """Execute parallel suggestion CDN + EN/PT HTML scrape + anti-WAF Wikidata fallback."""
+        """Execute parallel suggestion CDN + EN/PT HTML + Cinemeta + Wikidata fallback."""
         if not STRICT_IMDB_RE.match(imdb_id):
             return {}, "error", ["IMDb ID inválido para scraping seguro."]
 
@@ -551,12 +720,26 @@ class IMDbDeepScraperService:
         elif cdn_res:
             status_label = "ok_suggestion_cdn"
 
+        used_cinemeta = False
+        if waf_blocked or not merged.get("synopsis"):
+            cm_data, cm_eps = await cls.fetch_cinemeta_imdb_mirror(
+                client, imdb_id, is_series=is_series
+            )
+            for k, v in cm_data.items():
+                if v and not merged.get(k):
+                    merged[k] = v
+            if cm_eps:
+                merged["_cinemeta_episodes"] = cm_eps
+            if cm_data.get("synopsis") or cm_data.get("directors"):
+                used_cinemeta = True
+                status_label = "ok_cinemeta"
+
         if waf_blocked or not merged.get("synopsis") or not merged.get("poster_url"):
             wd_data = await cls.fetch_wikidata_expanded(client, imdb_id)
             for k, v in wd_data.items():
                 if v and not merged.get(k):
                     merged[k] = v
-            if waf_blocked:
+            if waf_blocked and not used_cinemeta:
                 status_label = "waf_202_fallback"
                 warnings.append(
                     "IMDb aplicou desafio WAF (HTTP 202); acionado fallback CDN/Wikidata."
@@ -568,8 +751,13 @@ class IMDbDeepScraperService:
     async def fetch_rich_tmdb(
         client: httpx.AsyncClient,
         imdb_id: str,
+        *,
+        fallback_title: Optional[str] = None,
+        fallback_year: Optional[int] = None,
+        is_series: bool = False,
+        known_people: Optional[list[str]] = None,
     ) -> tuple[dict[str, Any], Optional[tuple[str, int]]]:
-        """Fetch PT-BR & EN-US metadata, credits, release_date and trailer from TMDB."""
+        """Fetch PT-BR & EN-US metadata from TMDB via /find or verified /search fallback."""
         read_token, api_key = resolve_tmdb_credential()
         if not read_token and not api_key:
             return {}, None
@@ -588,13 +776,60 @@ class IMDbDeepScraperService:
                     params={**base_params, "external_source": "imdb_id", "language": "pt-BR"},
                     headers=headers,
                 )
-            if find_r.status_code != 200:
-                return {}, None
-            fdata = find_r.json()
-            movies = fdata.get("movie_results") or []
-            tvs = fdata.get("tv_results") or []
-            is_movie = bool(movies)
-            item = movies[0] if movies else (tvs[0] if tvs else None)
+            movies: list[dict[str, Any]] = []
+            tvs: list[dict[str, Any]] = []
+            if find_r.status_code == 200:
+                fdata = find_r.json()
+                movies = fdata.get("movie_results") or []
+                tvs = fdata.get("tv_results") or []
+
+            matched_via_search = False
+            search_candidates_count = 0
+            item: Optional[dict[str, Any]] = (
+                movies[0] if movies else (tvs[0] if tvs else None)
+            )
+            is_movie = bool(movies) if item else (not is_series)
+
+            # Fallback: deterministic /search/{movie|tv} when TMDB lacks external_ids.imdb_id
+            if (not isinstance(item, dict) or not item.get("id")) and fallback_title:
+                search_path = "tv" if is_series else "movie"
+                s_params: dict[str, str] = {
+                    **base_params,
+                    "query": fallback_title,
+                    "language": "pt-BR",
+                }
+                if fallback_year:
+                    yr_key = "first_air_date_year" if is_series else "year"
+                    s_params[yr_key] = str(fallback_year)
+                async with domain_semaphores.get("tmdb"):
+                    srch_r = await client.get(
+                        f"https://api.themoviedb.org/3/search/{search_path}",
+                        params=s_params,
+                        headers=headers,
+                    )
+                if srch_r.status_code == 200:
+                    target_norm = _norm_title_cmp(fallback_title)
+                    valid_cands: list[dict[str, Any]] = []
+                    for cand in (srch_r.json().get("results") or [])[:5]:
+                        if not isinstance(cand, dict) or not cand.get("id"):
+                            continue
+                        c_t1 = _norm_title_cmp(cand.get("title") or cand.get("name"))
+                        c_t2 = _norm_title_cmp(
+                            cand.get("original_title") or cand.get("original_name")
+                        )
+                        if target_norm not in (c_t1, c_t2):
+                            continue
+                        c_dt = str(cand.get("release_date") or cand.get("first_air_date") or "")
+                        if fallback_year and len(c_dt) >= 4 and c_dt[:4].isdigit():
+                            if abs(int(c_dt[:4]) - int(fallback_year)) > 1:
+                                continue
+                        valid_cands.append(cand)
+                    if valid_cands:
+                        item = valid_cands[0]
+                        is_movie = not is_series
+                        matched_via_search = True
+                        search_candidates_count = len(valid_cands)
+
             if not isinstance(item, dict) or not item.get("id"):
                 return {}, None
 
@@ -609,7 +844,8 @@ class IMDbDeepScraperService:
                             **base_params,
                             "language": "pt-BR",
                             "append_to_response": (
-                                "credits,videos,watch/providers,content_ratings,release_dates"
+                                "credits,videos,watch/providers,content_ratings,"
+                                "release_dates,external_ids"
                             ),
                         },
                         headers=headers,
@@ -624,6 +860,25 @@ class IMDbDeepScraperService:
                         headers=headers,
                     ),
                 )
+
+            if matched_via_search and pt_det_r.status_code == 200:
+                pt_check = pt_det_r.json()
+                ext_imdb = EntityResolutionService.normalize_imdb_id(
+                    (pt_check.get("external_ids") or {}).get("imdb_id")
+                )
+                # Guard against homonym collision: reject if linked to another IMDb ID
+                if ext_imdb and ext_imdb != imdb_id:
+                    return {}, None
+                if not ext_imdb and search_candidates_count > 1 and known_people:
+                    cred_check = pt_check.get("credits") or {}
+                    tmdb_names = {
+                        _norm_title_cmp(p.get("name"))
+                        for p in (cred_check.get("cast") or []) + (cred_check.get("crew") or [])
+                        if isinstance(p, dict) and p.get("name")
+                    }
+                    known_norms = {_norm_title_cmp(n) for n in known_people if n}
+                    if known_norms and not (tmdb_names & known_norms):
+                        return {}, None
 
             out: dict[str, Any] = {
                 "tmdb_id": tmdb_id,
@@ -841,7 +1096,15 @@ class IMDbDeepScraperService:
             if episodes_out:
                 return episodes_out, tvmaze_id
 
-        # 3. IMDb /episodes/?season={s} __NEXT_DATA__ fallback (capped to max_fallback_seasons)
+        # 3. Cinemeta open IMDb JSON mirror for series episodes (WAF-free)
+        _, cm_eps = await cls.fetch_cinemeta_imdb_mirror(client, imdb_id, is_series=True)
+        if cm_eps:
+            if target_seasons:
+                cm_eps = [e for e in cm_eps if int(e.get("season") or 0) in target_seasons]
+            if cm_eps:
+                return cm_eps, tvmaze_id
+
+        # 4. IMDb /episodes/?season={s} __NEXT_DATA__ fallback (capped to max_fallback_seasons)
         if STRICT_IMDB_RE.match(imdb_id):
             for s_num in seasons_to_fetch:
                 try:
@@ -1108,10 +1371,32 @@ class IMDbDeepScraperService:
                         "title_ptbr": row.title_ptbr,
                         "source": "cache",
                     }
+                snap_title = row.primary_title if row else None
+                snap_year = row.start_year if row else None
+                snap_is_series = bool(
+                    row
+                    and row.title_type in ("tvSeries", "tvMiniSeries", "tv_show", "mini_series")
+                )
+                snap_syn_en = (row.synopsis if row else None) or None
+                snap_people = [
+                    p.strip()
+                    for p in f"{(row.directors if row else '') or ''},"
+                    f"{(row.cast_members if row else '') or ''}".split(",")
+                    if p.strip()
+                ]
                 session.rollback()
 
-                tmdb_task = cls.fetch_rich_tmdb(http_client, imdb_id)
-                imdb_pt_task = cls.scrape_imdb_3layer(http_client, imdb_id, include_ptbr=True)
+                tmdb_task = cls.fetch_rich_tmdb(
+                    http_client,
+                    imdb_id,
+                    fallback_title=snap_title,
+                    fallback_year=snap_year,
+                    is_series=snap_is_series,
+                    known_people=snap_people,
+                )
+                imdb_pt_task = cls.scrape_imdb_3layer(
+                    http_client, imdb_id, include_ptbr=True, is_series=snap_is_series
+                )
                 (tmdb_data, _), (imdb_data, _, _) = await asyncio.gather(tmdb_task, imdb_pt_task)
 
                 syn_pt = _strip_html(tmdb_data.get("synopsis_ptbr"))
@@ -1122,15 +1407,26 @@ class IMDbDeepScraperService:
                         syn_pt = cand_pt
                         src = "imdb_pt"
 
+                best_en = _strip_html(
+                    tmdb_data.get("synopsis") or imdb_data.get("synopsis") or snap_syn_en
+                )
+                if not src and best_en and len(best_en) >= 20:
+                    tr_pt = await cls.translate_synopsis_en_to_ptbr(http_client, best_en)
+                    if tr_pt and len(tr_pt) >= 15:
+                        syn_pt = tr_pt
+                        src = "auto_ptbr"
+
                 title_pt = (
                     str(tmdb_data.get("title_ptbr") or imdb_data.get("title_ptbr") or "").strip()
                     or None
                 )
-                if row is not None and (syn_pt or title_pt):
+                if row is not None and (syn_pt or title_pt or best_en):
                     row = session.get(IMDbCatalogShow, imdb_id)
                     if row is not None:
                         if syn_pt:
                             row.synopsis_ptbr = syn_pt
+                        if best_en and not (row.synopsis or "").strip():
+                            row.synopsis = best_en
                         if title_pt and not (row.title_ptbr or "").strip():
                             row.title_ptbr = title_pt
                         row.updated_at = _utc_iso()
@@ -1176,6 +1472,14 @@ class IMDbDeepScraperService:
                 snap_year = row.start_year if row else None
                 snap_type = row.title_type if row else "movie"
                 snap_tmdb_id = row.tmdb_id if row else None
+                snap_syn_en = (row.synopsis if row else None) or None
+                snap_syn_pt = (row.synopsis_ptbr if row else None) or None
+                snap_people = [
+                    p.strip()
+                    for p in f"{(row.directors if row else '') or ''},"
+                    f"{(row.cast_members if row else '') or ''}".split(",")
+                    if p.strip()
+                ]
                 is_series = snap_type in ("tvSeries", "tvMiniSeries", "tv_show", "mini_series")
 
                 needs_imdb_scrape = force or (
@@ -1193,7 +1497,14 @@ class IMDbDeepScraperService:
                 eztv_session.rollback()
 
                 # Phase 2: Pure Async HTTP Fan-Out (Metadata || Episodes || P2P Sources)
-                tmdb_data, tmdb_ref = await cls.fetch_rich_tmdb(http_client, imdb_id)
+                tmdb_data, tmdb_ref = await cls.fetch_rich_tmdb(
+                    http_client,
+                    imdb_id,
+                    fallback_title=snap_title if snap_title != imdb_id else None,
+                    fallback_year=snap_year,
+                    is_series=is_series,
+                    known_people=snap_people,
+                )
                 eff_tmdb_tv_id = (
                     tmdb_ref[1]
                     if (tmdb_ref and tmdb_ref[0] == "tv")
@@ -1238,7 +1549,9 @@ class IMDbDeepScraperService:
                         return {"items": [], "available_sources": []}
 
                 imdb_task = (
-                    cls.scrape_imdb_3layer(http_client, imdb_id, include_ptbr=True)
+                    cls.scrape_imdb_3layer(
+                        http_client, imdb_id, include_ptbr=True, is_series=is_series
+                    )
                     if still_missing_core
                     else _noop_imdb()
                 )
@@ -1259,6 +1572,26 @@ class IMDbDeepScraperService:
                     (episodes_payload, tvmaze_id),
                     p2p_res,
                 ) = await asyncio.gather(imdb_task, eps_task, p2p_task)
+
+                if is_series and not episodes_payload and imdb_data.get("_cinemeta_episodes"):
+                    episodes_payload = list(imdb_data["_cinemeta_episodes"])
+
+                cand_en_syn = _strip_html(
+                    tmdb_data.get("synopsis") or imdb_data.get("synopsis") or snap_syn_en
+                )
+                cand_pt_syn = _strip_html(
+                    tmdb_data.get("synopsis_ptbr") or imdb_data.get("synopsis_ptbr")
+                )
+                auto_translated_pt: Optional[str] = None
+                if (
+                    cand_en_syn
+                    and len(cand_en_syn) >= 20
+                    and not cand_pt_syn
+                    and (force or not snap_syn_pt)
+                ):
+                    auto_translated_pt = await cls.translate_synopsis_en_to_ptbr(
+                        http_client, cand_en_syn
+                    )
 
                 # Phase 3: Short Atomic Commit with Smart Upgrade / Replace-on-Success + AMP-04
                 fields_updated: list[str] = []
@@ -1293,6 +1626,8 @@ class IMDbDeepScraperService:
                 # Prefer YouTube trailer from TMDB over IMDb video link when available
                 if str(tmdb_data.get("trailer_url") or "").startswith("https://www.youtube.com"):
                     combined["trailer_url"] = tmdb_data["trailer_url"]
+                if auto_translated_pt and not combined.get("synopsis_ptbr"):
+                    combined["synopsis_ptbr"] = auto_translated_pt
 
                 def _set_str(
                     attr: str, new_val: Optional[str], *, min_len: int = 1, better_len: bool = False
@@ -1344,6 +1679,8 @@ class IMDbDeepScraperService:
                 _set_str("creators", combined.get("creators"))
                 _set_str("cast_members", combined.get("cast_members"), better_len=True)
                 _set_str("content_rating", combined.get("content_rating"))
+                _set_str("countries", combined.get("countries"))
+                _set_str("languages", combined.get("languages"))
                 _set_str("network", combined.get("network"))
                 _set_str("status", combined.get("status"))
 

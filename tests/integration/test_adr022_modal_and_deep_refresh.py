@@ -435,6 +435,9 @@ def test_adr022_deep_refresh_3layer_imdb_and_waf202_non_regression(
     respx.get("https://v3.sg.media-imdb.com/suggestion/t/tt9200002.json").mock(
         return_value=httpx.Response(503)
     )
+    respx.get("https://v3-cinemeta.strem.io/meta/series/tt9200002.json").mock(
+        return_value=httpx.Response(503)
+    )
     respx.get("https://www.imdb.com/title/tt9200002/").mock(
         return_value=httpx.Response(202, text="")
     )
@@ -478,6 +481,9 @@ def test_adr022_explicit_fetch_ptbr_jit(adr022_client: TestClient, monkeypatch: 
     respx.get("https://v3.sg.media-imdb.com/suggestion/t/tt9200003.json").mock(
         return_value=httpx.Response(200, json={"d": []})
     )
+    respx.get("https://v3-cinemeta.strem.io/meta/movie/tt9200003.json").mock(
+        return_value=httpx.Response(404)
+    )
     respx.get("https://www.imdb.com/title/tt9200003/").mock(
         return_value=httpx.Response(200, text="<html></html>")
     )
@@ -499,6 +505,162 @@ def test_adr022_explicit_fetch_ptbr_jit(adr022_client: TestClient, monkeypatch: 
     data = r.json()
     assert data["found"] is True
     assert "isolamento extremo" in data["synopsis_ptbr"]
+
+
+@respx.mock
+def test_adr022_states_of_mind_waf202_cinemeta_tmdb_search_and_ptbr_fallback(
+    adr022_engines, adr022_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    """Reproduce tt23745590 (States of Mind, 2024): WAF 202 + unlinked TMDB + Cinemeta + PT-BR."""
+    ms_engine, _ = adr022_engines
+    with Session(ms_engine) as ms:
+        ms.add(
+            IMDbCatalogShow(
+                imdb_id="tt23745590",
+                imdb_num=23745590,
+                title_type="movie",
+                primary_title="States of Mind",
+                original_title="States of Mind",
+                start_year=2024,
+                runtime_minutes=120,
+                genres="Comedy,Horror,Sci-Fi",
+                genres_ptbr="Comédia, Terror, Ficção Científica",
+                rating_score=9.3,
+                rating_votes=147,
+                cast_members="Nick Byrne, Shalane Connors",
+            )
+        )
+        ms.commit()
+
+    monkeypatch.setenv("TMDB_API_KEY", "test_key_123")
+    monkeypatch.delenv("TMDB_READ_TOKEN", raising=False)
+
+    # 1. TMDB /find returns empty because TMDB entry 1355324 lacks external_ids.imdb_id
+    respx.get("https://api.themoviedb.org/3/find/tt23745590").mock(
+        return_value=httpx.Response(200, json={"movie_results": [], "tv_results": []})
+    )
+    # 2. TMDB /search/movie finds 1355324 by title + year
+    respx.get("https://api.themoviedb.org/3/search/movie").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "id": 1355324,
+                        "title": "States of Mind",
+                        "original_title": "States of Mind",
+                        "release_date": "2024-10-05",
+                        "overview": "",
+                        "backdrop_path": "/states_bg.jpg",
+                    }
+                ]
+            },
+        )
+    )
+    respx.get("https://api.themoviedb.org/3/movie/1355324").mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "id": 1355324,
+                    "title": "States of Mind",
+                    "release_date": "2024-10-05",
+                    "overview": "",
+                    "external_ids": {"imdb_id": None},
+                    "credits": {
+                        "crew": [{"job": "Director", "name": "Ché Baker"}],
+                        "cast": [
+                            {"name": "Kiran Shah", "character": "Prof. Manchester"},
+                            {"name": "Shalane Connors", "character": "Ali"},
+                        ],
+                    },
+                    "videos": {"results": []},
+                },
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "id": 1355324,
+                    "overview": (
+                        "Students Ali and Vanessa arrive at the mansion on the hill for a "
+                        "weekend of psychic competition."
+                    ),
+                    "videos": {"results": []},
+                },
+            ),
+        ]
+    )
+
+    # 3. Direct www.imdb.com returns AWS WAF HTTP 202 challenge
+    respx.get("https://www.imdb.com/title/tt23745590/").mock(
+        return_value=httpx.Response(202, text="")
+    )
+    respx.get("https://www.imdb.com/pt/title/tt23745590/").mock(
+        return_value=httpx.Response(202, text="")
+    )
+    respx.get("https://v3.sg.media-imdb.com/suggestion/t/tt23745590.json").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "d": [
+                    {
+                        "id": "tt23745590",
+                        "i": {"imageUrl": "https://m.media-amazon.com/images/M/states.jpg"},
+                        "s": "Nick Byrne, Shalane Connors",
+                        "y": 2024,
+                    }
+                ]
+            },
+        )
+    )
+    # 4. Cinemeta open IMDb JSON mirror returns authoritative IMDb plot, director & country
+    respx.get("https://v3-cinemeta.strem.io/meta/movie/tt23745590.json").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "meta": {
+                    "id": "tt23745590",
+                    "name": "States of Mind",
+                    "description": (
+                        "At a meditation retreat in a haunted house, people gather for what "
+                        "they believe is a competition, but discover darker purposes."
+                    ),
+                    "director": ["Ché Baker"],
+                    "country": "Australia",
+                    "language": "English",
+                }
+            },
+        )
+    )
+    respx.get("https://query.wikidata.org/sparql").mock(
+        return_value=httpx.Response(200, json={"results": {"bindings": []}})
+    )
+    # 5. EN -> PT-BR synopsis localization fallback
+    respx.get("https://translate.googleapis.com/translate_a/single").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                [
+                    [
+                        "As estudantes Ali e Vanessa chegam à mansão na colina para um fim de "
+                        "semana de competição psíquica.",
+                        "Students Ali and Vanessa...",
+                    ]
+                ]
+            ],
+        )
+    )
+
+    ref = adr022_client.post("/api/explore/works/tt23745590/deep-refresh")
+    assert ref.status_code == 200
+    dos = ref.json()["dossier"]
+    assert dos["tmdb_id"] == 1355324
+    assert dos["release_date"] == "2024-10-05"
+    assert "mansão na colina" in (dos["synopsis_ptbr"] or "")
+    assert "psychic competition" in (dos["synopsis_en"] or "")
+    assert dos["countries_list"] == ["Australia"]
+    assert dos["languages_list"] == ["English"]
+
 
 
 def test_adr022_frontend_extended_modal_and_patch_store_contracts():

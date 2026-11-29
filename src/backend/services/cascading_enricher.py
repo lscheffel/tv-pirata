@@ -365,7 +365,7 @@ class CascadingMetadataEnricher:
                         select(IMDbCatalogShow)
                         .where(
                             col(IMDbCatalogShow.imdb_id).in_(priority_ids),
-                            IMDbCatalogShow.details_fetched == 0,
+                            col(IMDbCatalogShow.details_fetched).in_([0, 2]),
                             missing_synopsis_cond,
                         )
                         .order_by(col(IMDbCatalogShow.rating_votes).desc())
@@ -393,7 +393,7 @@ class CascadingMetadataEnricher:
                 mainstream_session.exec(
                     select(IMDbCatalogShow)
                     .where(
-                        IMDbCatalogShow.details_fetched == 0,
+                        col(IMDbCatalogShow.details_fetched).in_([0, 2]),
                         missing_synopsis_cond,
                     )
                     .order_by(col(IMDbCatalogShow.rating_votes).desc())
@@ -405,8 +405,10 @@ class CascadingMetadataEnricher:
         return selected
 
     @staticmethod
-    async def _fetch_tier1_imdb(client: httpx.AsyncClient, imdb_id: str) -> dict[str, Any]:
-        """Tier 1: IMDb public JSON-LD + og:image HTML metadata extractor."""
+    async def _fetch_tier1_imdb(
+        client: httpx.AsyncClient, imdb_id: str, *, is_series: bool = False
+    ) -> dict[str, Any]:
+        """Tier 1: IMDb JSON-LD + og:image HTML with WAF-202 Cinemeta JSON mirror fallback."""
         try:
             async with domain_semaphores.get("imdb"):
                 resp = await client.get(
@@ -419,6 +421,23 @@ class CascadingMetadataEnricher:
                         "Accept-Language": "en-US,en;q=0.9",
                     },
                 )
+            if resp.status_code in (202, 403, 429):
+                kind = "series" if is_series else "movie"
+                async with domain_semaphores.get("imdb"):
+                    cm_r = await client.get(
+                        f"https://v3-cinemeta.strem.io/meta/{kind}/{imdb_id}.json",
+                        headers=DEFAULT_BOT_HEADERS,
+                        follow_redirects=True,
+                    )
+                if cm_r.status_code == 200:
+                    meta = (cm_r.json() or {}).get("meta") or {}
+                    if isinstance(meta, dict) and meta:
+                        return {
+                            "poster_url": meta.get("poster"),
+                            "backdrop_url": meta.get("background"),
+                            "synopsis": meta.get("description"),
+                        }
+                return {}
             if resp.status_code != 200:
                 return {}
             body = resp.text
@@ -844,7 +863,13 @@ class CascadingMetadataEnricher:
                 return
 
             if not snap["has_poster"] or not snap["has_syn_en"]:
-                t1 = await cls._fetch_tier1_imdb(http_client, show_id)
+                is_tv_snap = snap["title_type"] in (
+                    "tvSeries",
+                    "tvMiniSeries",
+                    "tv_show",
+                    "mini_series",
+                )
+                t1 = await cls._fetch_tier1_imdb(http_client, show_id, is_series=is_tv_snap)
                 if t1:
                     collected[show_id].append(("imdb", t1))
                     _mark_filled(snap, t1)
