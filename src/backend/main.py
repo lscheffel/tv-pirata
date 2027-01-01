@@ -24,6 +24,11 @@ from src.backend.api import (
     watches_router,
 )
 from src.backend.core.database import engine, init_db, init_eztv_db
+from src.backend.core.security import (
+    ApiSecurityMiddleware,
+    log_security_posture,
+    parse_cors_origins,
+)
 from src.backend.services.federated_catalog import FederatedCatalogService
 from src.backend.services.hydration_orchestrator import hydration_orchestrator
 from src.backend.services.scheduler import scheduler
@@ -36,6 +41,7 @@ DIST_DIR = STATIC_DIR / "dist"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan managing DB initialization, sidecar :8009, auto-sync and teardown."""
+    log_security_posture()
     init_db()
     init_eztv_db()
     with Session(engine) as session:
@@ -57,15 +63,17 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS configuration allowing cross-origin requests from frontends
-origins = ["*"]
-
+# Exposure guard first (inner), CORS second (outer) so preflight requests are
+# answered by CORS and error responses still carry CORS headers. Origins are
+# loopback-only by default and configurable via CORS_ORIGINS; credentials are
+# never allowed because the frontend authenticates with a bearer token.
+app.add_middleware(ApiSecurityMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=parse_cors_origins(),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Token"],
 )
 
 # Mount static files and compiled frontend assets if present
