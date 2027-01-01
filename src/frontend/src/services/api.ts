@@ -39,6 +39,40 @@ import {
 
 const BASE_URL = "/api";
 
+// Shared API token (TV_PIRATA_API_TOKEN on the backend). Stored locally after
+// the first 401 prompt; sent as a bearer token on every request when present.
+const TOKEN_STORAGE_KEY = "tv_pirata_api_token";
+let tokenPromptInFlight: Promise<string | null> | null = null;
+
+function storedToken(): string | null {
+  try {
+    return window.localStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function promptForToken(): Promise<string | null> {
+  if (!tokenPromptInFlight) {
+    tokenPromptInFlight = Promise.resolve().then(() => {
+      const entered = window.prompt(
+        "Esta instância do TV Pirata exige um token de API (TV_PIRATA_API_TOKEN). Cole o token:"
+      );
+      const token = entered?.trim() ? entered.trim() : null;
+      if (token) {
+        try {
+          window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+        } catch {
+          // Storage unavailable: the token still applies to this retry.
+        }
+      }
+      tokenPromptInFlight = null;
+      return token;
+    });
+  }
+  return tokenPromptInFlight;
+}
+
 export function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === "AbortError";
 }
@@ -62,15 +96,28 @@ export class RequestAbortChannel {
   }
 }
 
-async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+async function request<T>(
+  endpoint: string,
+  options: RequestInit = {},
+  retriedAfterTokenPrompt = false
+): Promise<T> {
   const url = `${BASE_URL}${endpoint}`;
+  const token = storedToken();
   const response = await fetch(url, {
     ...options,
     headers: {
       "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...options.headers,
     },
   });
+
+  if (response.status === 401 && !retriedAfterTokenPrompt) {
+    const entered = await promptForToken();
+    if (entered) {
+      return request<T>(endpoint, options, true);
+    }
+  }
 
   if (!response.ok) {
     const errorText = await response.text();
